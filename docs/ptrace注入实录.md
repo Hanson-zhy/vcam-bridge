@@ -726,3 +726,58 @@ ints[16]:     4096                         ← 又一处 format
 - 刷内核/内核模块**普适性极低**，绑定具体设备与内核版本
 - 与本项目「root 级通用方案」的定位冲突
 - 因此明确排除
+
+---
+
+## 十六、GPU（EGL）路径也失败 —— UFBC 只有 ISP 能写（终局）
+
+### 第一次：缺 HW_RENDER
+
+```
+EGL 初始化成功（1.5）                       ← GL 上下文在 cameraserver 里成功建立
+EGL: FBO 不完整 state=0x8cd6（glErr=0x502） ← INCOMPLETE_ATTACHMENT / INVALID_OPERATION
+```
+
+缓冲区 usage = `0x20100` = HW_CAMERA_WRITE | HW_TEXTURE，**缺 HW_RENDER**。
+
+### 第二次：补上 HW_RENDER 仍然失败
+
+在 `getEndpointUsage` 里 OR 进 HW_RENDER(0x200)：
+
+```
+0x1000 诊断: usage=0x20300        ← HW_RENDER 已生效
+EGL: FBO 不完整 state=0x8cd6       ← 依旧失败
+```
+
+**即使 usage 正确，EGL 仍拒绝把该缓冲区绑成渲染目标。**
+
+### 结论：UFBC 是 MTK 私有格式，Mali GPU 不认
+
+| 硬件 | UFBC 访问能力 |
+|---|---|
+| ISP（产生方） | ✅ 写 |
+| 显示控制器 | ✅ 读（解压显示） |
+| CPU | ❌ 四种方式（lockYCbCr / lock / mmap / 伪装format）全部失败 |
+| GPU（Mali） | ❌ 即使有 HW_RENDER 也不支持 |
+
+GPU 原生支持的是 ARM 标准 **AFBC**，而 MTK 用的是自家 **UFBC**。
+**只有 ISP 和显示控制器认识这个格式。**
+
+### 最终结论
+
+`0x1000` 缓冲区**只有 ISP 能写**。要改变内容只能让 ISP 写不同的东西，
+那需要 HAL 层的虚拟相机能力 —— 即最初被 ColorOS 堵死的官方路线。
+
+至此，在「root 用户态、不碰内核」的约束下，
+**所有已知技术路径均已穷尽并证否。**
+
+### 本次实验的完整清单
+
+| 层 | 尝试 | 结果 |
+|---|---|---|
+| cameraserver | lockYCbCr / lock / mmap / 伪装format | ❌ 全部失败 |
+| cameraserver | 自建 buffer 替换（手工 / 真正构造） | ❌ CFI |
+| cameraserver | 改 usage 禁 AFBC | ❌ HAL 拒绝，会话失败 |
+| cameraserver | **EGL/GPU 渲染** | ❌ UFBC 不受 GPU 支持 |
+| 厂商 HAL | 注入 | ✅ 可注入，但帧不经 CPU，无处理点 |
+| 内核 | — | 按普适性要求排除 |
