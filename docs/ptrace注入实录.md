@@ -387,3 +387,65 @@ if (n.fetch_add(1) < 3) LOGE(...);
 1. 用按时间节流的日志重新确认 0x1000 帧到底停在哪一步（handle 判空？lock 失败？）
 2. 若 handle 为空 → 说明该 buffer 类型的 ANativeWindowBuffer 布局不同，需换偏移
 3. 若能 lock 成功 → dump gralloc handle 的私有字段，判断平铺还是压缩
+
+---
+
+## 十、HAL 层探测两次崩溃的复盘
+
+目标是 hook 最底层入口：
+
+```
+0x4f9138  android::camera3::processCaptureResult(CaptureOutputStates&, const camera_capture_result*)
+```
+
+这是所有相机帧进入 cameraserver 的唯一入口，一个 hook 就能覆盖全部 App。
+
+### 崩溃 1：解引用推断出来的指针
+
+第一版探测按猜测的布局取 `output_buffers` 偏移并直接解引用：
+
+```cpp
+uint32_t num = r[1];
+const uintptr_t bufs = *(uintptr_t*)(result + 8);   // 猜的偏移
+if (num > 0 && num < 16 && bufs > 0x1000) {
+    const uint32_t* b0 = (const uint32_t*)bufs;      // ← 布局猜错 = 垃圾指针
+    LOGI(... b0[0] ...);
+}
+```
+
+布局猜错 → 解引用垃圾地址 → `SEGV_MAPERR` → cameraserver 死 →
+**所有相机 App 闪退、黑屏**。因为这是唯一入口，一崩全崩。
+
+### 崩溃 2：「零解引用」也不够
+
+改成只读 `result` 自身指向的内存后仍然崩：
+
+```
+#01 libvcam.so hookHAL+336
+#00 pc 0x741bd192c8 <unknown>
+signal 11 SEGV_MAPERR (read)
+```
+
+原因：读了前 16 个字（64 字节），而 `camera_capture_result` 结构体
+**没有那么长**。对象恰好落在页尾时，`r[8]` 之后越过映射边界 → 段错误。
+
+### 结论：在最底层做探测的三条硬规则
+
+1. **不跟随任何推断出来的指针**
+2. **读结构体也不能超过其真实大小**——不知道大小就只读前 1～2 个字
+3. 真要批量读，先用 `/proc/self/maps` 校验目标区间是否完整映射
+
+### 附带发现
+
+这台机器的 `cameraserver` 重启非常频繁（相机开关、注入失败都会触发），
+手动注入完全跟不上，必须有看门狗常驻自动重注入：
+
+```sh
+while true; do
+  P=$(pidof cameraserver)
+  if [ "$P" != "$LAST" ]; then
+    vcam_inject "$P" /system/lib64/libvcam.so && LAST="$P"
+  fi
+  sleep 3
+done
+```
