@@ -577,3 +577,40 @@ C++ 对象，其虚表/回调指针无法通过 CFI 校验，一被下游拷贝�
 - 系统相机（0x23）预览：**可替换**
 - 微信在 0x11 格式时：**可替换**
 - 分析流（0x23）在所有 App：**可替换**（微信扫码解码用的就是这一路）
+
+---
+
+## 十三、方案 2：改 usage 禁用 AFBC —— 失败（HAL 不接受）
+
+从 `Camera3OutputStream.cpp` 源码确认了 AFBC 的决策点：
+
+```cpp
+// Camera3OutputStream.cpp:577
+res = native_window_set_usage(mConsumer.get(), mUsage);
+```
+
+`mUsage` 来自 `getEndpointUsage(uint64_t*)`。于是 hook 它并 OR 进 bit 57：
+
+```cpp
+*usage |= 0x0200000000000000ULL;   // 来自 MTK libmtkcam_grallocutils.so
+```
+
+### 结果：钩子生效，但相机会话直接失败
+
+```
+21:00:52  CONNECT  device 0  com.tencent.mm
+21:00:56  DISCONNECT                       ← 4 秒后断开
+21:00:59  CONNECT
+21:01:02  DISCONNECT
+```
+
+日志确认 usage 位已加上（`0x200000000000100`），但**整场没有任何帧**流过
+（无 `发现流`），相机连上就断。
+
+### 结论
+
+**MTK 的相机 HAL 不接受非压缩（非 AFBC）的输出缓冲区。**
+流配置阶段就失败，App 拿不到画面直接退出。
+
+这与之前「全局改 `ro.vendor.afbc.enable=0` 导致相机完全不可用」的观察一致。
+AFBC 在这台机器上是相机链路的硬性要求，无法从 usage 层面绕过。
