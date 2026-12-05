@@ -97,7 +97,57 @@ allow cameraserver cameraserver process execmem;
 静态数组落在库的 rw 段末尾，默认构造写到偏移 +0xC0 之外时越界，报 `SEGV_MAPERR`。
 → 改用 `mmap` 分配 8KB。
 
-## 四、当前状态（2026-12-05 17:35）
+## 四、闭环成功（2026-12-05 17:42）
+
+```
+帧 #225 1280x720 fmt=35 亮度均值=64 指纹=[64, 64, 64, 64, 64]
+帧 #240 1280x720 fmt=35 亮度均值=64 指纹=[64, 64, 64, 64, 64]
+cameraserver: 10114（稳定）  SELinux: Enforcing
+```
+
+**相机帧被成功替换为恒定灰度，且在 Enforcing 模式下稳定工作。**
+
+### 最后两个坑
+
+#### 坑 9：const 数组的写入被编译器优化掉
+
+trampoline 池声明为 `const`，`memcpy` 到池里被当作「写 const 对象」直接优化掉，
+注入后读 `/proc/pid/mem` 得到**全 0**，跳进去就是 `udf` → SIGILL。
+
+#### 坑 10：非 const 又会导致库加载失败
+
+改成非 const 后，该段带上写标志，链接器据此生成「同时可写可执行」的段：
+
+```
+E linker: "/system/lib64/libvcam.so" has load segments that are both writable and executable
+```
+
+Android 链接器**拒绝加载**这种库，`dlopen` 直接返回 0。
+
+**最终解法**：`const volatile` + volatile 存储写入。
+- `const` 保证段只读 → 不触发 RWX 检查
+- `volatile` 保证写入不被优化删除
+
+```cpp
+extern "C" __attribute__((section(".text.tramp"), used, aligned(4096)))
+const volatile unsigned char g_tramp_pool[4096] = {0};
+
+// 写入
+volatile uint8_t* v = t;
+for (int i = 0; i < 32; ++i) v[i] = code[i];
+```
+
+### 验证方法
+
+在**不打开相机**（不会触发崩溃）的前提下直接读目标内存：
+
+```bash
+P=$(pidof cameraserver)
+su -c "dd if=/proc/$P/mem bs=1 skip=<trampoline地址> count=32 2>/dev/null" | od -An -tx1
+# 正确结果: 5f 24 03 d5 ... 51 00 00 58   (bti c ... ldr x17,#8)
+```
+
+## 五、历史状态（2026-12-05 17:35，已解决）
 
 **已验证成功**：
 
