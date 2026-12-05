@@ -230,7 +230,8 @@ typedef int   (*fn_gb_unlock)(void*);
 typedef void  (*fn_gb_dtor)(void*);
 typedef void  (*fn_queue)(void*, void*, ANWB*, int, void*);
 
-fn_gb_from     g_gb_from      = nullptr;
+fn_gb_ctor     g_gb_ctor      = nullptr;
+fn_gb_dtor     g_gb_dtor      = nullptr;
 fn_gb_lock_yuv g_gb_lock_yuv  = nullptr;
 fn_gb_unlock   g_gb_unlock    = nullptr;
 
