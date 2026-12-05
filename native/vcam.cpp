@@ -52,8 +52,12 @@ namespace {
  * 的匿名映射（execmem），实测 mmap(PROT_RWX, MAP_ANON) 返回 EACCES(errno 13)。
  * 放在 .text 里则是文件映射，mprotect 成 RW 写入、再改回 RX 是允许的。
  */
-extern "C" __attribute__((section(".text"), used, aligned(16), visibility("default")))
-const unsigned char g_tramp_pool[512] = {0};
+// 注意 aligned(4096)：必须让池独占一页。
+// 否则它和正在执行的构造函数代码共用一页，而写入时需要把页设为
+// 「可写不可执行」，会立刻让当前指令段 SIGSEGV（实测踩过，
+// 表现为 cameraserver 反复崩溃重启）。
+extern "C" __attribute__((section(".text.tramp"), used, aligned(4096), visibility("default")))
+const unsigned char g_tramp_pool[4096] = {0};
 
 struct InlineHook {
     void* target = nullptr;

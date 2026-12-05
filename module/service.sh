@@ -19,6 +19,8 @@ chmod 0755 "$INJ" 2>/dev/null
 
 # 看门狗：注入成功后若进程重启（pid 变化）则重新注入
 LAST_PID=""
+FAILS=0
+MAX_FAILS=3
 while true; do
     PID=$(pidof cameraserver 2>/dev/null | tr -d '\r' | awk '{print $1}')
     if [ -n "$PID" ] && [ "$PID" != "$LAST_PID" ]; then
@@ -26,8 +28,16 @@ while true; do
         OUT=$("$INJ" "$PID" "$SO" 2>&1)
         log "$OUT"
         case "$OUT" in
-            *"注入完成"*) LAST_PID="$PID"; log "注入成功 pid=$PID" ;;
-            *) log "注入失败，5 秒后重试" ;;
+            *"注入完成"*) LAST_PID="$PID"; FAILS=0; log "注入成功 pid=$PID" ;;
+            *)
+                FAILS=$((FAILS + 1))
+                log "注入失败（第 $FAILS 次），5 秒后重试"
+                if [ "$FAILS" -ge "$MAX_FAILS" ]; then
+                    log "连续失败 $MAX_FAILS 次，停止注入以免反复拖垮 cameraserver"
+                    log "排查后用 setprop ctl.restart vcam_inject 重新开始"
+                    break
+                fi
+                ;;
         esac
     fi
     sleep 5
