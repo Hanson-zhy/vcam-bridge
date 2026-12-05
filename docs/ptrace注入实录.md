@@ -226,3 +226,41 @@ su -c "dd if=/proc/$P/mem bs=1 skip=$((BASE + 0x351fb0)) count=16 2>/dev/null" |
 微信扫码时看到的是灰屏还是真实画面，决定是否还需要处理
 `HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED`(0x22) 这类预览流。
 当前 paint() 只处理 YUV_420_888(0x23) 与 NV21(0x11)，其它格式会跳过。
+
+---
+
+## 七、微信路径排查（2026-12-05 18:01）
+
+### 结论：微信也被替换了
+
+同时抓取 `dumpsys media.camera` 与 hook 日志：
+
+```
+18:01:01 : CONNECT  device 0 client for package com.tencent.mm (PID 4485)
+18:01:03   VCamNative: 已替换第 1560 帧 2340x1080 fmt=0x23
+18:01:07   VCamNative: 已替换第 1680 帧 2340x1080 fmt=0x23
+18:01:09 : DISCONNECT device 0  →  CONNECT device 1 (切前置)
+18:01:10 : DISCONNECT device 1
+```
+
+**微信相机会话期间，钩子在持续替换帧（2340x1080，YUV_420_888）。**
+
+### 微信用的是 Camera1 API
+
+`dumpsys media.camera` 里能看到 Camera1 的参数项：
+
+```
+picture-format: jpeg
+preview-format: yuv420sp
+```
+
+这是 `android.hardware.Camera`（2013 年的老接口）的 parameters，Camera2 没有这种键。
+
+但 Camera1 在系统内部会被 Camera1API 层转换成 Camera3Device 会话，
+**仍然经过同一个 cameraserver、同一个出帧函数**，所以照样被覆盖。
+
+### 教训
+
+不要看到「应用层预览格式是 yuv420sp」就以为 cameraserver 内部也是 NV21。
+实际到 Camera3 层已统一成 YUV_420_888(0x23)。
+判断依据要用 hook 日志里打印的真实 fmt。
