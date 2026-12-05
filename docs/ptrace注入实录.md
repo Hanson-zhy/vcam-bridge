@@ -662,3 +662,67 @@ mmap dma-buf 失败 fd=36 errno=19
 `getEndpointUsage` 的 no-AFBC 钩子会让相机会话在 4 秒内失败
 （CONNECT 后立即 DISCONNECT，全程无帧），已改为默认关闭，
 需 `persist.vcam.noafbc=1` 才启用。
+
+---
+
+## 十五、UFBC 确认 + format 伪装实验失败（终局证据）
+
+### 源码确认：MTK 用 UFBC 压缩
+
+从 `OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6989`
+（MTK 相机内核驱动源码，**公开可查**）中确认：
+
+```c
+// kernel_device_modules-6.1/drivers/media/platform/mtk-isp/imgsys/mtk_header_desc.h
+#define V4L2_PIX_FMT_UFBC_NV21  v4l2_fourcc('V','F','2','8')
+    /* YUV-8bit UFBC packed 4:2:0 2plane, (Y)(VU) */
+```
+
+UFBC = Universal Frame Buffer Compression，即 MTK 的帧缓冲压缩格式。
+
+### handle 私有布局（实测 dump）
+
+```
+numFds=3  numInts=60
+ints[0..3]:   0     2340  1080  4096      ← width / height / format(0x1000)
+ints[4..7]:   2368  1088  2368  1088      ← stride / vstride
+ints[8..11]:  4026368  0  131328  0       ← 131328 = usage 0x20100
+ints[14]:     0x0800100C                   ← 打包字段
+ints[16]:     4096                         ← 又一处 format
+```
+
+### format 伪装实验：-ENOSYS
+
+复制 handle、把 ints[3] 与 ints[16] 从 0x1000 改成 0x11(NV21)，
+再用复制品构造 GraphicBuffer 并 lockYCbCr：
+
+```
+伪装实验: 原 ints[3]=4096 ints[16]=4096
+伪装实验: lockYCbCr 返回 -38          ← -ENOSYS
+结论 = 仍然锁不住
+```
+
+### 四次尝试四个错误码，同一结论
+
+| 方式 | 返回值 | 含义 |
+|---|---|---|
+| lockYCbCr | 失败 | gralloc 拒绝 |
+| lock | 失败 | 同上 |
+| mmap dma-buf fd | **ENODEV** | 导出方无 mmap 实现 |
+| 伪装 format 再 lock | **ENOSYS** | 该 buffer 类型未实现 CPU 访问 |
+
+**UFBC 缓冲区在 CPU 侧没有任何访问路径。** 这是硬件+驱动设计决定，
+与权限、策略、格式标签均无关。
+
+### 剩余方案
+
+1. GPU 侧（EGL）—— GPU 原生支持 UFBC，是唯一正规写入方式
+2. 换设备/AOSP ROM —— 走官方虚拟相机 API
+3. 仅替换分析流（0x23）—— 功能可用，预览不变
+
+### 附：内核路线已排除（用户决策）
+
+虽然 MTK 相机驱动源码公开、理论上可改，但：
+- 刷内核/内核模块**普适性极低**，绑定具体设备与内核版本
+- 与本项目「root 级通用方案」的定位冲突
+- 因此明确排除
