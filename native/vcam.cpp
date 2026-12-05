@@ -582,7 +582,33 @@ ANWB* paint(ANWB* anwb, void* window) {
             g_gb_dtor(gbStorage);
             return anwb;
         }
-        if (should_log("lockboth")) LOGE("普通 lock 也失败 fmt=0x%x，改用自己的缓冲区", fmt);
+        if (should_log("lockboth")) LOGE("普通 lock 也失败 fmt=0x%x", fmt);
+
+        // 探测：native_handle 里带 dma-buf fd，gralloc 的 lock 是策略拒绝，
+        // 但直接 mmap 该 fd 可能绕过。只读映射，不写入。
+        if (anwb->handle != nullptr) {
+            const native_handle_local* hh = (const native_handle_local*)anwb->handle;
+            if (hh->numFds > 0) {
+                int fd = hh->data[0];
+                size_t sz = (size_t)anwb->stride * (size_t)h * 3 / 2;
+                if (sz < 4096) sz = 4096;
+                void* m = mmap(nullptr, sz, PROT_READ, MAP_SHARED, fd, 0);
+                if (m != MAP_FAILED) {
+                    if (should_log("mmapok")) {
+                        const uint8_t* b = (const uint8_t*)m;
+                        LOGI("mmap dma-buf 成功 fd=%d size=%zu 前16字节: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+                             fd, sz, b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],
+                             b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]);
+                    }
+                    munmap(m, sz);
+                } else if (should_log("mmapfail")) {
+                    LOGE("mmap dma-buf 失败 fd=%d errno=%d", fd, errno);
+                }
+            } else if (should_log("nofd")) {
+                LOGE("native_handle 里没有 fd（numFds=%d）", hh->numFds);
+            }
+        }
+
         g_gb_dtor(gbStorage);
         ANWB* repl = make_replacement_buffer(w, h);
         if (repl != nullptr) {
