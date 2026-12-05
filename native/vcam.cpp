@@ -596,6 +596,8 @@ void hookHAL(void* states, const void* result) {
 // 如果几乎不调用 → 像素由 ISP 硬件直写 gralloc，讲下做没意义，
 // 必须回到「私有格式怎么写」这个问题上。
 // =====================================================================
+void* sym(void* handle, const char* name);   // 前置声明，定义在初始化段
+
 typedef void (*fn_uint)(void*, unsigned int);
 
 static InlineHook g_fcHook, g_tpiHook, g_eisHook;
