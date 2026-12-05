@@ -512,3 +512,68 @@ toAfbcFormat(NSCam::EImageFormat)
 
 **结果：相机直接起不来**，cameraserver 反复崩溃，所有 App 无法连相机。
 AFBC 是显示/相机共用的机制，不能全局关闭。已改回 `3` 并重启恢复。
+
+---
+
+## 十二、0x1000 私有格式：两次尝试都失败，根因确定
+
+### 现象链
+
+微信预览流格式会在 `0x11`(NV21) 与 `0x1000`(私有) 之间变化：
+
+| 格式 | lockYCbCr | 普通 lock | 结果 |
+|---|---|---|---|
+| 0x11 NV21 | ✅ | — | 替换成功（画面变绿） |
+| 0x23 YUV_420_888 | ✅ | — | 替换成功（系统相机） |
+| **0x1000 私有** | ❌ | ❌ | 真实画面 |
+
+实测日志：
+
+```
+E/VCamNative: lockYCbCr 失败 fmt=0x1000 2340x1080，尝试普通 lock
+E/VCamNative: 普通 lock 也失败 fmt=0x1000
+```
+
+**两种 lock 全部失败**，说明该缓冲区 CPU 完全拿不到指针，
+与之前从 `libmtkcam_grallocutils.so` 里挖到的 AFBC 压缩机制吻合。
+
+### 尝试一：换自己的缓冲区（失败，被 CFI 拦下）
+
+思路：不写原 buffer，用 AHardwareBuffer 自己分配一块标准 YUV，
+构造 GraphicBuffer 包装后代替原 buffer 传给下游。
+
+分配链（避开 std::string 的 libc++ ABI 问题）：
+
+```
+AHardwareBuffer_allocate(C API)
+  → AHardwareBuffer_getNativeHandle
+  → GraphicBuffer(w,h,0x23,usage,stride,1,handle,false)
+```
+
+结果：cameraserver 崩溃
+
+```
+signal 11 SEGV_ACCERR
+#00 libdl.so __cfi_slowpath+28                    ← CFI 检查失败
+#01 PreviewFrameSpacer::deque::emplace_back<...>
+#02 PreviewFrameSpacer::queuePreviewBuffer+88
+```
+
+**`__cfi_slowpath` 是 Android 的控制流完整性检查。** 在裸内存上手工构造
+C++ 对象，其虚表/回调指针无法通过 CFI 校验，一被下游拷贝就 abort。
+这条路需要真正的构造函数（会正确建立 vptr），而不是把对象摆到 mmap 内存里。
+
+### 结论
+
+`0x1000` 这种私有格式在当前层面**无法被 CPU 写入，也无法用自建缓冲区替换**。
+
+剩余可能的方向：
+1. 让 App 不要选这个格式（不可控）
+2. 走 GPU 侧渲染（EGL + 纹理，工作量大且 cameraserver 内建 GL 环境复杂）
+3. 在厂商 HAL 层介入（需要突破链接器命名空间限制，且 ISP 是 DMA 直写）
+
+### 今天实际可用的能力
+
+- 系统相机（0x23）预览：**可替换**
+- 微信在 0x11 格式时：**可替换**
+- 分析流（0x23）在所有 App：**可替换**（微信扫码解码用的就是这一路）
