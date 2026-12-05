@@ -1,0 +1,45 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.vcam.test'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.vcam.test"
+        minSdk 34
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+    }
+
+    signingConfigs {
+        // 统一用项目自带的 keystore，不依赖 ~/.android/debug.keystore
+        // （CI 与部分受限环境里 ~/.android 不可写，自动生成 debug keystore 会失败）
+        vcam {
+            storeFile file(System.getenv("VCAM_KEYSTORE") ?: "${rootDir}/keystore/vcam.jks")
+            storePassword System.getenv("VCAM_KEYSTORE_PASSWORD") ?: "vcam2024"
+            keyAlias System.getenv("VCAM_KEY_ALIAS") ?: "vcam"
+            keyPassword System.getenv("VCAM_KEY_PASSWORD") ?: "vcam2024"
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.vcam
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.vcam
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// 刻意不依赖 androidx：这个 App 只用系统 Activity + Camera2，
+// 少一个 appcompat 就少一层 Kotlin stdlib 版本冲突和主题要求。
+dependencies {
+}

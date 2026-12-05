@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+pylibs/
+pc/*.jpg
+pc/*.log
+
+# Gradle / Android
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+
+# 注意：test-app/keystore/vcam.jks 是**演示用自签名密钥**（密码已明文写在 build.gradle），
+# 仅用于 CI 出可安装 APK，不具备任何安全性，不要用于正式发布。
+
+# 抓取产物
+*.log
