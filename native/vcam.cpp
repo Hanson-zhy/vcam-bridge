@@ -214,7 +214,17 @@ void* sym(void* handle, const char* name) {
 }
 
 __attribute__((constructor)) void vcamInit() {
-    LOGI("libvcam 已注入 pid=%d", getpid());
+    LOGI("libvcam 已加载 pid=%d", getpid());
+
+    // 安全闸：默认只加载、不 hook。
+    // 第一次实验只验证 LD_PRELOAD 能否生效（cameraserver 带 capabilities，
+    // exec 时可能置 AT_SECURE=1，导致动态链接器直接忽略 LD_PRELOAD）。
+    // 确认这条日志出现后，再 setprop vcam.hook 1 打开真正的替换。
+    char hk[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("vcam.hook", hk) == 0 || hk[0] != '1') {
+        LOGI("vcam.hook 未开启，本次只做加载验证，不安装 hook");
+        return;
+    }
 
     void* hCam = dlopen("libcameraservice.so", RTLD_NOW);
     if (hCam == nullptr) {

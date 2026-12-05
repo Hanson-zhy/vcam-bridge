@@ -1,0 +1,3 @@
+# 模块挂载进来的文件会被标成 system_file（KernelSU 不按原路径套用 file_contexts），
+# 而 cameraserver 域需要能读/映射/执行它才能把 libvcam.so 当 preload 加载。
+allow cameraserver system_file file { read open getattr map execute };
