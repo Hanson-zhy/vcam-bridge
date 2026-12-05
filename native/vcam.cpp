@@ -283,7 +283,16 @@ void paint(ANWB* anwb) {
     if (anwb->handle == nullptr) return;
 
     // 自己构造 GraphicBuffer 包装（HandleWrapMethod::WRAP_HANDLE = 0，不接管所有权）
-    alignas(64) static uint8_t gbStorage[1024];
+    // 用 mmap 分配而不是静态数组：实测静态数组落在库的 rw 段末尾，
+    // GraphicBuffer 默认构造写到偏移 +0xC0 之外时越界，报 SEGV_MAPERR。
+    static uint8_t* gbStorage = nullptr;
+    if (gbStorage == nullptr) {
+        void* m = mmap(nullptr, 8192, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) return;
+        memset(m, 0, 8192);
+        gbStorage = (uint8_t*)m;
+    }
     g_gb_ctor(gbStorage, anwb->handle, 0,
               (uint32_t)w, (uint32_t)h, fmt,
               USAGE_SW_RW, 1u, (uint32_t)anwb->stride);
