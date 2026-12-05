@@ -1045,6 +1045,96 @@ void hookPreview(void* thiz, int64_t ts, int64_t frameNumber, int colorSpace,
 //   默认只计数并原样转发（零风险）；
 //   仅当 persist.vcam.halprobe=1 时才打印 result 指向的原始内存字，
 //   且同样不做任何解引用。
+// ---------------------------------------------------------------------
+// 回调层写像素
+//
+// 结构体布局由反汇编 libcameraservice.so 的 camera3::processCaptureResult
+// 确认（真身 0x377340）：
+//   ldr  w4, [x20]        → frame_number       @ 0x00
+//   ldr  x8, [x20, #8]    → metadata 指针      @ 0x08
+//   ldr  w5, [x20, #0x28] → partial_result     @ 0x28
+// 与 AOSP 的 camera3_capture_result_t 完全一致。
+// ---------------------------------------------------------------------
+struct CallbackStreamBuffer {
+    void*    stream;         // 0x00
+    void*    buffer;         // 0x08  buffer_handle_t* 或 buffer_handle_t
+    int32_t  acquireFence;   // 0x10
+    int32_t  releaseFence;   // 0x14
+    int32_t  status;         // 0x18
+};
+
+struct CallbackCaptureResult {
+    uint32_t frameNumber;        // 0x00
+    uint32_t pad0;
+    const void* metadata;        // 0x08
+    uint32_t numOutputBuffers;   // 0x10
+    uint32_t pad1;
+    const CallbackStreamBuffer* outputBuffers;  // 0x18
+    const void* inputBuffer;     // 0x20
+    uint32_t partialResult;      // 0x28
+};
+
+typedef int (*fn_sync_wait)(int, int);
+static fn_sync_wait g_sync_wait = nullptr;
+
+/** 判断 p 是否像一个 native_handle（version==12）。 */
+static bool looks_like_handle(const void* p) {
+    if (p == nullptr || !range_is_readable(p, sizeof(native_handle_local))) return false;
+    const native_handle_local* h = (const native_handle_local*)p;
+    return h->version == (int)sizeof(native_handle_local) &&
+           h->numFds >= 0 && h->numFds <= 8 &&
+           h->numInts >= 0 && h->numInts <= 128;
+}
+
+/** 从 handle 私有数据里取宽度/高度/格式（MTK 布局：ints[1..3]）。 */
+static bool handle_dims(const native_handle_local* h, int* w, int* hgt, int* fmt, int* stride) {
+    if (h == nullptr || h->numInts < 6) return false;
+    const int* ints = (const int*)(h->data + h->numFds);
+    *w = ints[1];
+    *hgt = ints[2];
+    *fmt = ints[3];
+    *stride = ints[4];     // MTK 布局：ints[4] = stride
+    return *w > 0 && *w < 16384 && *hgt > 0 && *hgt < 16384 &&
+           *stride >= *w && *stride < 32768;
+}
+
+static void paint_one_buffer_at_callback(const void* handlePtr, const CallbackStreamBuffer& sb) {
+    // 先等 HAL 写完（acquire fence）
+    if (sb.acquireFence >= 0 && g_sync_wait != nullptr) {
+        g_sync_wait(sb.acquireFence, 300);
+    }
+    int w = 0, hgt = 0, fmt = 0, stride = 0;
+    const native_handle_local* h = (const native_handle_local*)handlePtr;
+    if (!handle_dims(h, &w, &hgt, &fmt, &stride)) return;
+
+    // 排除 0x1000：ARM gralloc 格式表里没有该格式，lock 必然 ENOSYS。
+    // 不做任何尝试，直接跳过（不影响其他流）。
+    if (fmt == FMT_PRIVATE_1000) {
+        if (should_log("cb1000")) LOGI("回调层跳过 0x1000（gralloc 无 CPU 实现）");
+        return;
+    }
+    if (fmt != FMT_YUV420_888 && fmt != FMT_NV21 && fmt != FMT_YV12_FOURCC) {
+        if (should_log("cbother")) LOGI("回调层跳过 fmt=0x%x %dx%d", fmt, w, hgt);
+        return;
+    }
+
+    // 借用现有 paint()：构造一个临时 ANWB（只在栈上，不涉及对象布局）
+    ANWB fake;
+    memset(&fake, 0, sizeof(fake));
+    fake.width  = w;
+    fake.height = hgt;
+    fake.stride = stride;
+    fake.format = fmt;
+    fake.handle = handlePtr;
+    fake.usage  = USAGE_SW_RW;
+
+    paint(&fake, nullptr);
+
+    static std::atomic<uint32_t> cnt{0};
+    uint32_t n = cnt.fetch_add(1) + 1;
+    if (n % 60 == 0) LOGI("回调层已处理第 %u 帧 %dx%d fmt=0x%x", n, w, hgt, fmt);
+}
+
 void hookHAL(void* states, const void* result) {
     static std::atomic<uint64_t> calls{0};
     uint64_t n = calls.fetch_add(1) + 1;
@@ -1069,6 +1159,26 @@ void hookHAL(void* states, const void* result) {
                  r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
         } else {
             LOGI("HAL 仅前 8B 安全，raw[0..1]: %08x %08x", r[0], r[1]);
+        }
+    }
+
+    // ---- 回调层写像素：遍历本帧的所有输出缓冲区 ----
+    if (enabled() && result != nullptr && range_is_readable(result, sizeof(CallbackCaptureResult))) {
+        const CallbackCaptureResult* r = (const CallbackCaptureResult*)result;
+        uint32_t n = r->numOutputBuffers;
+        if (n > 0 && n <= 8 && r->outputBuffers != nullptr &&
+            range_is_readable(r->outputBuffers, n * sizeof(CallbackStreamBuffer))) {
+            for (uint32_t i = 0; i < n; i++) {
+                const CallbackStreamBuffer& sb = r->outputBuffers[i];
+                const void* hk = sb.buffer;
+                // buffer 可能是 handle 本身，也可能是指向 handle 的指针
+                if (!looks_like_handle(hk) && hk != nullptr && range_is_readable(hk, sizeof(void*))) {
+                    hk = *(const void* const*)hk;
+                }
+                if (looks_like_handle(hk)) {
+                    paint_one_buffer_at_callback(hk, sb);
+                }
+            }
         }
     }
 
@@ -1254,6 +1364,12 @@ __attribute__((constructor)) void vcamInit() {
             g_orig_usage_shared = (fn_get_usage)g_usageSharedHook.trampoline;
         }
     }
+
+    void* hSync = dlopen("libsync.so", RTLD_NOW);
+    if (hSync != nullptr) {
+        g_sync_wait = (fn_sync_wait)dlsym(hSync, "sync_wait");
+    }
+    if (g_sync_wait == nullptr) LOGI("sync_wait 未找到，回调层将不等 fence");
 
     void* hGui = dlopen("libgui.so", RTLD_NOW);
     if (hGui != nullptr) {
