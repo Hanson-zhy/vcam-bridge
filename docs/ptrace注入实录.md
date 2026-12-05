@@ -1,0 +1,147 @@
+# ptrace 注入 cameraserver —— 完整实录
+
+> 2026-12-05 实测。记录从「注入」到「钩子被调用」的全过程，
+> 以及踩到的每一个坑。当前状态：注入成功、钩子安装成功、钩子被调用成功，
+> 但 trampoline 与像素写入两处仍有 bug（见文末）。
+
+## 一、为什么走 ptrace
+
+三条声明式注入路径已全部实测排除：
+
+| 路径 | 失败原因 |
+|---|---|
+| 替换 `/system/bin/cameraserver` | 模块挂载的文件拿不到 `cameraserver_exec` 标签，init 拒绝启动（无域转换），且挂载点只读无法 chcon |
+| 覆盖 `cameraserver.rc` 加 `setenv LD_PRELOAD` | init 解析 rc 早于模块挂载，配置不生效 |
+| `setprop wrap.cameraserver` | `ro.debuggable=0` 时该机制被禁用 |
+
+ptrace 不碰系统文件、不依赖启动时序，是唯一可行路径。
+
+## 二、注入器实现（native/inject/vcam_inject.c）
+
+```
+PTRACE_ATTACH → waitpid
+→ GETREGSET 保存全部寄存器
+→ 解析 /proc/<pid>/maps 拿 libdl.so 基址
+→ dladdr(dlopen) 算出 dlopen 在 libdl 里的偏移，换算成目标地址
+→ 在目标可执行段里找一条 BRK 指令作为「返回落点」
+→ 把 .so 路径写进目标栈（sp-0x1000）
+→ 布置调用：x0=路径, x1=RTLD_NOW, pc=dlopen, lr=BRK落点
+→ SETREGSET → CONT → 等 SIGTRAP
+→ 恢复寄存器 → DETACH
+```
+
+### 实测数据
+
+```
+libdl 基址=0x7c00905000  dlopen 偏移=0x4020  目标 dlopen=0x7c00909020
+命中 BRK，编码 0xd42aa040
+brk 落点 = 0x5c9282578c
+停在 pc=..., 返回值 x0=0xdc286238149f40d3
+dlopen 成功，句柄=0xdc286238149f40d3
+注入完成，目标已恢复运行
+```
+
+## 三、踩坑记录
+
+### 坑 1：`brk #0` 在 libc 里根本不存在
+
+bionic 的断言用的是 `BRK #1`（`0xD4200020`），不是 `#0`（`0xD4200000`）。
+必须按掩码匹配：`(w & 0xFFE0001F) == 0xD4200000`。
+
+### 坑 2：`mmap(PROT_RWX, MAP_ANONYMOUS)` 返回 EACCES
+
+Android 10+ 的 execmem 限制，禁止匿名可写可执行映射。
+→ trampoline 改放到本库 `.text` 段内的静态池（文件映射）。
+
+### 坑 3：池与执行代码共用一页 → 当场 SIGSEGV
+
+写入前把页 mprotect 成「可写不可执行」，如果这页同时装着正在执行的代码，
+当前指令立刻段错误，表现为 cameraserver 反复崩溃重启。
+→ 池必须 `aligned(4096)` 独占一整页。
+
+### 坑 4：`mprotect(RW)` 后 `mprotect(RX)` 被拒绝（EACCES）
+
+**这是最耗时的一个坑。** 表现为 `mprotect(RX) 失败 errno=13`，
+但 `dmesg` 里**没有任何 AVC 记录**（审计限流），极易误判成内核限制。
+
+真相是 SELinux 的 `execmod`：让「被修改过的」文件映射重新可执行。
+需要两条，因为两个库标签不同：
+
+```
+allow cameraserver system_file file execmod;       # libvcam.so
+allow cameraserver system_lib_file file execmod;   # libcameraservice.so
+allow cameraserver cameraserver process execmem;
+```
+
+### 坑 5：`ksud sepolicy apply` 解析成功但不生效
+
+`check` 通过、`apply` 返回 0、还打印了 `NormalPerm(...)`，
+但规则没有进内核。**必须写进模块的 `sepolicy.rule`，开机时由 KernelSU 应用。**
+
+### 坑 6：`self` 关键字不生效
+
+`allow cameraserver self process execmem;` 解析通过，实测无效。
+必须写显式域：`allow cameraserver cameraserver process execmem;`
+
+### 坑 7：`GraphicBuffer::from()` 崩溃
+
+```
+#00 libui GraphicBuffer::from(ANativeWindowBuffer*)+48
+```
+崩溃地址落在 libui 的 `.eh_frame` 只读段，说明它内部往传入对象写的缓存字段
+布局与预期不符。
+→ 改为自己构造：`GraphicBuffer(handle, WRAP_HANDLE, w, h, fmt, usage, layerCount, stride)`
+
+### 坑 8：静态缓冲区装不下 GraphicBuffer
+
+静态数组落在库的 rw 段末尾，默认构造写到偏移 +0xC0 之外时越界，报 `SEGV_MAPERR`。
+→ 改用 `mmap` 分配 8KB。
+
+## 四、当前状态（2026-12-05 17:35）
+
+**已验证成功**：
+
+| 环节 | 证据 |
+|---|---|
+| ptrace 注入 | `dlopen 成功，句柄=0x...` |
+| 库加载 | `/proc/<pid>/maps` 里有 4 段 libvcam 映射 |
+| 钩子安装 | `已安装 target=0x... trampoline=0x... replace=0x...` |
+| 钩子被调用 | 崩溃栈里出现 `hookOut+224`，且上层是 `Camera3OutputStream::returnBufferCheckedLocked` |
+| 代码确实被改写 | 读回 `51 00 00 58 20 02 1f d6`（`ldr x17,#8; br x17`） |
+
+**仍有两个 bug**：
+
+1. **trampoline 执行到全 0 → SIGILL**
+   `pc = libvcam+0x4000`（池首页），内容是 0（`udf`）。
+   说明写入没有落到被执行的那块内存，需要排查池的实际映射与写入目标是否一致。
+
+2. **像素写入 API 尚未跑通**
+   `GraphicBuffer` 包装对象构造路径已改好（mmap + 自构造），
+   但被 trampoline 的 SIGILL 挡住，尚未验证。
+
+## 五、调试技巧（很有用，记下来）
+
+### 免重启热替换库
+
+```bash
+adb push new.so /data/local/tmp/libvcam_new.so
+su -c 'chcon u:object_r:system_file:s0 /data/local/tmp/libvcam_new.so'
+su -c 'mount --bind /data/local/tmp/libvcam_new.so /system/lib64/libvcam.so'
+su -c 'setprop ctl.restart cameraserver'   # 重新加载
+su -c 'umount /system/lib64/libvcam.so'    # 还原
+```
+
+### 直接读内存验证代码是否被改写
+
+```bash
+P=$(pidof cameraserver)
+BASE=$(grep libcameraservice.so /proc/$P/maps | head -1 | cut -d- -f1)
+su -c "dd if=/proc/$P/mem bs=1 skip=$((BASE + 0x351fb0)) count=16 2>/dev/null" | od -An -tx1
+# 原始: 5f 24 03 d5 (bti c)
+# 已 hook: 51 00 00 58 20 02 1f d6 (ldr x17,#8 / br x17)
+```
+
+### 安全阀
+
+`service.sh` 里限制最多重试 3 次，避免注入失败导致 cameraserver 无限崩溃循环。
+实测这个保护是必要的——第一次池共用页的 bug 就造成了相机反复崩溃。
