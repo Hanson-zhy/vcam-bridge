@@ -348,7 +348,7 @@ void paint(ANWB* anwb, void* window) {
     }
 
     const uint64_t seq = g_frameSeq.fetch_add(1);
-    const uint8_t yVal = 64;   // 固定灰度，便于用指纹确认
+    const uint8_t yVal = 150;  // 鲜艳绿，肉眼一眼可辨（原来 64 灰度太接近实景）
 
     uint8_t* yp = (uint8_t*)yc.y;
     for (int r = 0; r < h; ++r) {
@@ -363,8 +363,8 @@ void paint(ANWB* anwb, void* window) {
         uint8_t* crp = (uint8_t*)yc.cr;
         for (int r = 0; r < ch; ++r) {
             for (int c = 0; c < cw; ++c) {
-                cbp[(size_t)r * yc.cstride + (size_t)c * yc.chroma_step] = 128;
-                crp[(size_t)r * yc.cstride + (size_t)c * yc.chroma_step] = 128;
+                cbp[(size_t)r * yc.cstride + (size_t)c * yc.chroma_step] = 44;
+                crp[(size_t)r * yc.cstride + (size_t)c * yc.chroma_step] = 21;
             }
         }
     }
