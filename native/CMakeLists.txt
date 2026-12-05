@@ -5,9 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ---- 注入库 -------------------------------------------------------------
-add_library(vcam SHARED
-        vcam.cpp
-        third_party/And64InlineHook.cpp)
+add_library(vcam SHARED vcam.cpp)
 
 target_compile_options(vcam PRIVATE
         -O2

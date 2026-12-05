@@ -13,6 +13,7 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <sys/system_properties.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
@@ -20,13 +21,101 @@
 
 #include <atomic>
 
-#include "third_party/And64InlineHook.hpp"
+#include <sys/mman.h>
+#include <unistd.h>
 
 #define LOG_TAG "VCamNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 namespace {
+
+// =====================================================================
+// 最小 ARM64 内联钩子
+//
+// 为什么不用 And64InlineHook：实测它的 A64HookFunction 在本机的
+// libcameraservice 上静默失败（函数前导字节完全没被改写，也没有任何
+// A64_HOOK 日志）。原因是该库 2018 年编写，不处理 ARMv8.5 的 BTI 保护
+// ——目标函数以 `bti c`(0xd503245f) 开头。
+//
+// 本实现只做最简单的覆盖：
+//   原函数前 16 字节 ←  ldr x17, #8 ; br x17 ; <8字节目标地址>
+//   原前 16 字节搬到 trampoline，末尾跳回「原函数+16」
+// 目标函数前 4 条指令均为位置无关的 prologue（bti/stp/mov/str），
+// 直接搬移无需重定位。
+// =====================================================================
+
+struct InlineHook {
+    void* target = nullptr;
+    void* trampoline = nullptr;
+    void* replace = nullptr;
+    uint8_t saved[16] = {0};
+    bool ok = false;
+};
+
+static InlineHook g_outHook;
+static InlineHook g_sharedHook;
+
+/** 把地址所在页改成可写可执行（代码段通常是私有映射，COW 允许）。 */
+static bool make_rwx(void* addr, size_t len) {
+    uintptr_t page = reinterpret_cast<uintptr_t>(addr) & ~(uintptr_t)(getpagesize() - 1);
+    size_t total = ((reinterpret_cast<uintptr_t>(addr) + len) - page);
+    int r = mprotect(reinterpret_cast<void*>(page), total, PROT_READ | PROT_WRITE | PROT_EXEC);
+    if (r != 0) {
+        LOGE("mprotect 失败 addr=%p errno=%d", addr, errno);
+        return false;
+    }
+    return true;
+}
+
+static bool install_hook(InlineHook& h, const char* tag) {
+    if (h.target == nullptr || h.replace == nullptr) return false;
+
+    // 1) 分配 trampoline（RWX 页）
+    size_t page = (size_t)getpagesize();
+    void* tramp = mmap(nullptr, page, PROT_READ | PROT_WRITE | PROT_EXEC,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tramp == MAP_FAILED) {
+        LOGE("%s: trampoline mmap 失败 errno=%d", tag, errno);
+        return false;
+    }
+    h.trampoline = tramp;
+
+    uint8_t* t = (uint8_t*)tramp;
+    uint8_t* tgt = (uint8_t*)h.target;
+
+    // 2) 保存原前 16 字节
+    memcpy(h.saved, tgt, 16);
+
+    // 3) trampoline = 原始 16 字节 + 跳回 target+16
+    memcpy(t, h.saved, 16);
+    uint64_t back = (uint64_t)(tgt + 16);
+    // ldr x17, #8 ; br x17 ; <addr>
+    uint32_t* t32 = (uint32_t*)(t + 16);
+    t32[0] = 0x58000051u;   // ldr x17, #8
+    t32[1] = 0xD61F0220u;   // br  x17
+    memcpy(t + 24, &back, 8);
+
+    // 4) 改写目标前 16 字节：跳进 replace
+    if (!make_rwx(tgt, 16)) {
+        LOGE("%s: 无法写入目标代码页", tag);
+        return false;
+    }
+    uint32_t patch[4];
+    patch[0] = 0x58000051u;  // ldr x17, #8
+    patch[1] = 0xD61F0220u;  // br  x17
+    uint64_t dest = (uint64_t)h.replace;
+    memcpy(&patch[2], &dest, 8);
+    memcpy(tgt, patch, 16);
+
+    __builtin___clear_cache((char*)tgt, (char*)tgt + 16);
+    __builtin___clear_cache((char*)t, (char*)t + 32);
+
+    h.ok = true;
+    LOGI("%s: 已安装 target=%p trampoline=%p replace=%p", tag, h.target, h.trampoline, h.replace);
+    return true;
+}
+
 
 // ---------------------------------------------------------------- 结构镜像
 // 与 AOSP frameworks/native/libs/nativewindow/include/system/window.h 对齐。
@@ -189,6 +278,9 @@ void paint(ANWB* anwb) {
 
 // ---------------------------------------------------------------- hook 体
 void hookOut(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
+    static std::atomic<uint64_t> calls{0};
+    uint64_t n = calls.fetch_add(1);
+    if (n < 3) LOGI("hookOut 被调用第 %llu 次 anwb=%p", (unsigned long long)n + 1, anwb);
     if (enabled() && !g_inHook.exchange(true)) {
         paint(anwb);
         g_inHook.store(false);
@@ -197,6 +289,9 @@ void hookOut(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
 }
 
 void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
+    static std::atomic<uint64_t> calls{0};
+    uint64_t n = calls.fetch_add(1);
+    if (n < 3) LOGI("hookShared 被调用第 %llu 次 anwb=%p", (unsigned long long)n + 1, anwb);
     if (enabled() && !g_inHook.exchange(true)) {
         paint(anwb);
         g_inHook.store(false);
@@ -247,14 +342,20 @@ __attribute__((constructor)) void vcamInit() {
 
     void* pOut = sym(hCam, SYM_OUT);
     if (pOut) {
-        A64HookFunction(pOut, (void*)hookOut, (void**)&g_orig_out);
-        LOGI("已 hook Camera3OutputStream::queueBufferToConsumer @ %p", pOut);
+        g_outHook.target = pOut;
+        g_outHook.replace = (void*)hookOut;
+        if (install_hook(g_outHook, "Camera3OutputStream")) {
+            g_orig_out = (fn_queue)g_outHook.trampoline;
+        }
     }
 
     void* pShared = sym(hCam, SYM_SHARED);
     if (pShared) {
-        A64HookFunction(pShared, (void*)hookShared, (void**)&g_orig_shared);
-        LOGI("已 hook Camera3SharedOutputStream::queueBufferToConsumer @ %p", pShared);
+        g_sharedHook.target = pShared;
+        g_sharedHook.replace = (void*)hookShared;
+        if (install_hook(g_sharedHook, "Camera3SharedOutputStream")) {
+            g_orig_shared = (fn_queue)g_sharedHook.trampoline;
+        }
     }
 
     LOGI("开关: %s", enabled() ? "已启用" : "未启用（创建 /data/local/tmp/vcam.enable 生效）");
