@@ -585,6 +585,63 @@ void hookHAL(void* states, const void* result) {
     if (g_orig_hal) g_orig_hal(states, result);
 }
 
+// =====================================================================
+// 厂商 HAL 模式：注入到 camerahalserver（MTK 相机 HAL 进程）时使用。
+//
+// 这一步只做**纯计数**——不读任何内存、不碰任何指针，
+// 因此不存在崩溃风险。目的只有一个：确认 MTK 的预览管线是否
+// 以帧率在 CPU 侧被调用。
+//
+// 如果这些函数按 30fps 被调用 → 说明 CPU 参与每帧处理，往下做有意义；
+// 如果几乎不调用 → 像素由 ISP 硬件直写 gralloc，讲下做没意义，
+// 必须回到「私有格式怎么写」这个问题上。
+// =====================================================================
+typedef void (*fn_uint)(void*, unsigned int);
+
+static InlineHook g_fcHook, g_tpiHook, g_eisHook;
+static std::atomic<uint64_t> g_fcCount{0}, g_tpiCount{0}, g_eisCount{0};
+
+void hookFC(void* thiz, unsigned int v) {
+    uint64_t n = g_fcCount.fetch_add(1) + 1;
+    if (n % 60 == 1) LOGI("HAL计数 FrameControl::notify = %llu", (unsigned long long)n);
+    if (g_fcHook.ok) ((fn_uint)g_fcHook.trampoline)(thiz, v);
+}
+void hookTPI(void* thiz, unsigned int v) {
+    uint64_t n = g_tpiCount.fetch_add(1) + 1;
+    if (n % 60 == 1) LOGI("HAL计数 TPI_AsyncNode::processEnque = %llu", (unsigned long long)n);
+    if (g_tpiHook.ok) ((fn_uint)g_tpiHook.trampoline)(thiz, v);
+}
+void hookEIS(void* thiz, unsigned int v) {
+    uint64_t n = g_eisCount.fetch_add(1) + 1;
+    if (n % 60 == 1) LOGI("HAL计数 EISNode::processEnque = %llu", (unsigned long long)n);
+    if (g_eisHook.ok) ((fn_uint)g_eisHook.trampoline)(thiz, v);
+}
+
+static void try_hal_mode() {
+    LOGI("检测到 HAL 进程，进入计数模式（不使用任何相机帧数据）");
+    void* h = dlopen("libmtkcam.featurepipe.streaming.so", RTLD_NOW);
+    if (h == nullptr) {
+        LOGE("dlopen MTK streaming 失败: %s", dlerror());
+        return;
+    }
+    struct { const char* sym; InlineHook* hook; void* replace; const char* tag; } t[] = {
+        {"_ZN5NSCam12NSCamFeature13NSFeaturePipe12FrameControl6notifyEj",
+         &g_fcHook,  (void*)hookFC,  "FrameControl::notify"},
+        {"_ZN5NSCam12NSCamFeature13NSFeaturePipe13TPI_AsyncNode12processEnqueEj",
+         &g_tpiHook, (void*)hookTPI, "TPI_AsyncNode::processEnque"},
+        {"_ZN5NSCam12NSCamFeature13NSFeaturePipe7EISNode12processEnqueEj",
+         &g_eisHook, (void*)hookEIS, "EISNode::processEnque"},
+    };
+    for (auto& e : t) {
+        void* p = sym(h, e.sym);
+        if (p == nullptr) continue;
+        e.hook->target = p;
+        e.hook->replace = e.replace;
+        install_hook(*e.hook, e.tag);
+    }
+    LOGI("HAL 计数钩子安装完毕");
+}
+
 // ---------------------------------------------------------------- 初始化
 void* sym(void* handle, const char* name) {
     void* p = handle ? dlsym(handle, name) : nullptr;
@@ -596,6 +653,22 @@ void* sym(void* handle, const char* name) {
 
 __attribute__((constructor)) void vcamInit() {
     LOGI("libvcam 已加载 pid=%d", getpid());
+
+    // 按进程名分流：注入到厂商 HAL 时走计数模式
+    {
+        char comm[64] = {0};
+        FILE* cf = fopen("/proc/self/comm", "r");
+        if (cf != nullptr) {
+            if (fgets(comm, sizeof(comm), cf) != nullptr) {
+                comm[strcspn(comm, "\n")] = 0;
+            }
+            fclose(cf);
+        }
+        if (strstr(comm, "camerahalserver") != nullptr) {
+            try_hal_mode();
+            return;
+        }
+    }
 
     // 钩子始终安装：是否真正替换画面由 persist.vcam.enable 控制。
     // 早期用过 vcam.hook 作为安装闸门，但非 persist 属性重启即失效，
