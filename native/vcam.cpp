@@ -311,6 +311,8 @@ constexpr const char* SYM_GB_CTOR     = "_ZN7android13GraphicBufferC1EPK13native
 constexpr const char* SYM_GB_DTOR     = "_ZN7android13GraphicBufferD1Ev";
 constexpr const char* SYM_GB_LOCK_YUV = "_ZN7android13GraphicBuffer9lockYCbCrEjP13android_ycbcr";
 constexpr const char* SYM_GB_UNLOCK   = "_ZN7android13GraphicBuffer6unlockEv";
+// 普通 lock()：私有格式下 lockYCbCr 会失败，改用这个拿裸指针
+constexpr const char* SYM_GB_LOCK     = "_ZN7android13GraphicBuffer4lockEjPPvPiS3_";
 
 // HAL_PIXEL_FORMAT_YCbCr_420_888 / NV21
 constexpr int FMT_YUV420_888    = 0x23;
@@ -337,6 +339,7 @@ typedef void  (*fn_gb_ctor)(void*, const void* handle, int wrapMethod,
 typedef int   (*fn_gb_lock_yuv)(void*, uint32_t, android_ycbcr_t*);
 typedef int   (*fn_gb_unlock)(void*);
 typedef void  (*fn_gb_dtor)(void*);
+typedef int   (*fn_gb_lock)(void*, uint32_t, void**, int*, int*);
 typedef void  (*fn_queue)(void*, void*, ANWB*, int, void*);
 typedef void  (*fn_preview)(void*, int64_t, int64_t, int, ANWB*, int);
 typedef void  (*fn_hal)(void* states, const void* result);
@@ -345,6 +348,7 @@ fn_gb_ctor     g_gb_ctor      = nullptr;
 fn_gb_dtor     g_gb_dtor      = nullptr;
 fn_gb_lock_yuv g_gb_lock_yuv  = nullptr;
 fn_gb_unlock   g_gb_unlock    = nullptr;
+fn_gb_lock     g_gb_lock      = nullptr;
 fn_preview     g_orig_preview = nullptr;
 fn_hal         g_orig_hal     = nullptr;
 
@@ -479,7 +483,36 @@ void paint(ANWB* anwb, void* window) {
     android_ycbcr_t yc;
     memset(&yc, 0, sizeof(yc));
     if (g_gb_lock_yuv(gbStorage, USAGE_SW_RW, &yc) != 0 || yc.y == nullptr) {
-        if (should_log("lockfail")) LOGE("lockYCbCr 失败 fmt=0x%x %dx%d", fmt, w, h);
+        if (should_log("lockfail")) LOGE("lockYCbCr 失败 fmt=0x%x %dx%d，尝试普通 lock", fmt, w, h);
+
+        // 私有格式下 lockYCbCr 拿不到 YUV 平面，退化为拿裸指针按 NV21 写
+        void* vaddr = nullptr;
+        int bpp = 0, bps = 0;
+        if (g_gb_lock != nullptr && g_gb_lock(gbStorage, USAGE_SW_RW, &vaddr, &bpp, &bps) == 0
+            && vaddr != nullptr) {
+            int stride = bps > 0 ? bps : anwb->stride;
+            if (stride <= 0 || stride > 8192) stride = w;
+            uint8_t* base = (uint8_t*)vaddr;
+            for (int r = 0; r < h; ++r) {
+                memset(base + (size_t)r * stride, 150, (size_t)w);
+            }
+            uint8_t* uv = base + (size_t)stride * h;
+            const size_t uvLen = (size_t)stride * (h / 2);
+            for (size_t i = 0; i + 1 < uvLen; i += 2) {
+                uv[i] = 21;      // V
+                uv[i + 1] = 44;  // U
+            }
+            if (should_log("lockplain")) {
+                LOGI("普通 lock 成功 fmt=0x%x %dx%d stride=%d bpp=%d bps=%d",
+                     fmt, w, h, stride, bpp, bps);
+            }
+            static std::atomic<int> logged{0};
+            if (logged.fetch_add(1) < 1) LOGI("已用普通 lock 替换首帧 fmt=0x%x", fmt);
+            g_gb_unlock(gbStorage);
+            g_gb_dtor(gbStorage);
+            return;
+        }
+        if (should_log("lockboth")) LOGE("普通 lock 也失败 fmt=0x%x", fmt);
         g_gb_dtor(gbStorage);
         return;
     }
@@ -744,6 +777,7 @@ __attribute__((constructor)) void vcamInit() {
     g_gb_dtor     = (fn_gb_dtor)sym(hUi, SYM_GB_DTOR);
     g_gb_lock_yuv = (fn_gb_lock_yuv)sym(hUi, SYM_GB_LOCK_YUV);
     g_gb_unlock   = (fn_gb_unlock)sym(hUi, SYM_GB_UNLOCK);
+    g_gb_lock     = (fn_gb_lock)sym(hUi, SYM_GB_LOCK);
     if (!g_gb_ctor || !g_gb_dtor || !g_gb_lock_yuv || !g_gb_unlock) {
         LOGE("GraphicBuffer 相关符号缺失，无法替换");
         return;
