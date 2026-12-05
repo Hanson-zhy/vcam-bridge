@@ -56,8 +56,11 @@ namespace {
 // 否则它和正在执行的构造函数代码共用一页，而写入时需要把页设为
 // 「可写不可执行」，会立刻让当前指令段 SIGSEGV（实测踩过，
 // 表现为 cameraserver 反复崩溃重启）。
+// 关键：这里**不能**用 const。
+// 实测 const 版本下，对池的 memcpy 被编译器当作「写 const 对象」直接优化掉，
+// 池内容始终是全 0，跳进去就 SIGILL。改成非 const 后写入正常。
 extern "C" __attribute__((section(".text.tramp"), used, aligned(4096), visibility("default")))
-const unsigned char g_tramp_pool[4096] = {0};
+unsigned char g_tramp_pool[4096] = {0};
 
 struct InlineHook {
     void* target = nullptr;
@@ -151,7 +154,10 @@ static bool install_hook(InlineHook& h, const char* tag) {
     // 实测那一步会被内核拒绝（EACCES），保持 RWX 是可用的折中。
 
     h.ok = true;
+    // 回读校验：确认写入真的落到被执行的那块内存上
     LOGI("%s: 已安装 target=%p trampoline=%p replace=%p", tag, h.target, h.trampoline, h.replace);
+    LOGI("%s: 池回读 %02x %02x %02x %02x | %02x %02x %02x %02x", tag,
+         t[0], t[1], t[2], t[3], t[16], t[17], t[18], t[19]);
     return true;
 }
 
