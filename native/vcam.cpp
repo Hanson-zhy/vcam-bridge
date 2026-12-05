@@ -331,7 +331,12 @@ constexpr const char* SYM_GET_USAGE_OUT =
     "_ZN7android7camera319Camera3OutputStream16getEndpointUsageEPm";
 constexpr const char* SYM_GET_USAGE_SHARED =
     "_ZN7android7camera325Camera3SharedOutputStream16getEndpointUsageEPm";
-constexpr uint64_t NO_AFBC_BIT = 0x0200000000000000ULL;
+constexpr uint64_t NO_AFBC_BIT  = 0x0200000000000000ULL;
+// 实测 0x1000 缓冲区的 usage = 0x20100 = HW_CAMERA_WRITE | HW_TEXTURE，
+// 缺 HW_RENDER(0x200) 位，导致 EGL 无法把它绑成渲染目标
+// （GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT / GL_INVALID_OPERATION）。
+// 补上这一位即可让 GPU 渲染进去，同时保持 AFBC 压缩不变（HAL 不受影响）。
+constexpr uint64_t HW_RENDER_BIT = 0x0000000000000200ULL;
 
 constexpr int FMT_YUV420_888    = 0x23;
 constexpr int FMT_NV21          = 0x11;
@@ -976,8 +981,18 @@ static bool noafbc_enabled() {
     return __system_property_get("persist.vcam.noafbc", v) > 0 && v[0] == '1';
 }
 
+static bool hwrender_enabled() {
+    char v[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("persist.vcam.hwrender", v) > 0) return v[0] != '0';
+    return true;   // 默认开启（GPU 写入实验需要）
+}
+
 int32_t hookUsageOut(void* thiz, uint64_t* usage) {
     int32_t r = g_orig_usage_out ? g_orig_usage_out(thiz, usage) : -1;
+    if (r == 0 && usage != nullptr && hwrender_enabled()) {
+        *usage |= HW_RENDER_BIT;
+        if (should_log("hwrender")) LOGI("stream usage 已加 HW_RENDER: 0x%llx", (unsigned long long)*usage);
+    }
     if (r == 0 && usage != nullptr && noafbc_enabled()) {
         *usage |= NO_AFBC_BIT;
         if (should_log("usageout")) LOGI("stream usage 已加 no-AFBC 位: 0x%llx", (unsigned long long)*usage);
@@ -986,6 +1001,10 @@ int32_t hookUsageOut(void* thiz, uint64_t* usage) {
 }
 int32_t hookUsageShared(void* thiz, uint64_t* usage) {
     int32_t r = g_orig_usage_shared ? g_orig_usage_shared(thiz, usage) : -1;
+    if (r == 0 && usage != nullptr && hwrender_enabled()) {
+        *usage |= HW_RENDER_BIT;
+        if (should_log("hwrender2")) LOGI("shared usage 已加 HW_RENDER: 0x%llx", (unsigned long long)*usage);
+    }
     if (r == 0 && usage != nullptr && noafbc_enabled()) {
         *usage |= NO_AFBC_BIT;
         if (should_log("usageshared")) LOGI("shared stream usage 已加 no-AFBC 位: 0x%llx", (unsigned long long)*usage);
