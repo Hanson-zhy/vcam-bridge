@@ -12,6 +12,7 @@
 
 #include <android/log.h>
 #include <dlfcn.h>
+#include <sys/system_properties.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
@@ -106,11 +107,19 @@ fn_queue g_orig_shared = nullptr;
 std::atomic<uint64_t> g_frameSeq{0};
 std::atomic<bool>     g_inHook{false};
 
-/** 开关文件存在才替换，方便现场一键关掉，不用重编译。 */
+/**
+ * 运行期开关。
+ *
+ * 用系统属性而不是文件：cameraserver 跑在 u:r:cameraserver:s0，
+ * 没有 /data/adb 的访问权，用文件会永远读不到。
+ * 属性读不到时默认开启（模块存在的意义就是替换画面）；
+ * 要临时关闭：setprop vcam.paint 0
+ */
 bool enabled() {
-    if (access("/data/adb/vcam.enable", F_OK) == 0) return true;
-    if (access("/data/local/tmp/vcam.enable", F_OK) == 0) return true;
-    return false;
+    char v[PROP_VALUE_MAX] = {0};
+    int n = __system_property_get("vcam.paint", v);
+    if (n > 0) return v[0] != '0';
+    return true;  // 默认开启
 }
 
 /** 把一帧刷成固定灰度。Y=64，色度=128（中性灰）。 */
@@ -131,7 +140,7 @@ void paint(ANWB* anwb) {
     }
     if (fmt != FMT_YUV420_888 && fmt != FMT_NV21) {
         static std::atomic<int> warned{0};
-        if (warned++ < 3) LOGI("跳过非 YUV 帧: fmt=0x%x %dx%d", fmt, w, h);
+        if (warned++ < 5) LOGI("跳过非 YUV 帧: fmt=0x%x %dx%d stride=%d", fmt, w, h, anwb->stride);
         return;
     }
 
@@ -170,7 +179,10 @@ void paint(ANWB* anwb) {
 
     g_gb_unlock(gb);
 
-    if (seq % 30 == 0) {
+    if (seq == 0) {
+        LOGI("首帧已替换: %dx%d stride=%d fmt=0x%x ystride=%zu cstride=%zu chroma_step=%zu",
+             w, h, anwb->stride, fmt, yc.ystride, yc.cstride, yc.chroma_step);
+    } else if (seq % 60 == 0) {
         LOGI("已替换第 %llu 帧 %dx%d fmt=0x%x", (unsigned long long)seq, w, h, fmt);
     }
 }

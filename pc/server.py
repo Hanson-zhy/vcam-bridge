@@ -111,6 +111,60 @@ class ScreenCapture:
         with self._lock:
             return self._latest
 
+    def latest_i420(self) -> bytes | None:
+        """
+        返回原始 I420（YUV420P）+ 16 字节头，供手机端原生代码直接 memcpy。
+
+        头（小端）：
+            [0:4]   magic "VCAM"
+            [4:8]   width  (uint32)
+            [8:12]  height (uint32)
+            [12:16] format (uint32) = 1 表示 I420
+        """
+        img = self._current_image()
+        if img is None:
+            return None
+
+        # 缩到 1280x720（不足则原样），降低带宽与手机端转换成本
+        w0, h0 = img.size
+        target_w, target_h = 1280, 720
+        if w0 > target_w or h0 > target_h:
+            scale = min(target_w / w0, target_h / h0)
+            img = img.resize((max(2, int(w0 * scale) // 2 * 2),
+                              max(2, int(h0 * scale) // 2 * 2)), Image.BILINEAR)
+
+        w, h = img.size
+        rgb = np.asarray(img, dtype=np.float32)
+
+        r, g, b = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
+        # BT.601 全范围
+        y = (0.299 * r + 0.587 * g + 0.114 * b).clip(0, 255).astype(np.uint8)
+        u = (-0.169 * r - 0.331 * g + 0.5 * b + 128.0).clip(0, 255).astype(np.uint8)
+        v = (0.5 * r - 0.419 * g - 0.081 * b + 128.0).clip(0, 255).astype(np.uint8)
+
+        # 420 下采样
+        u = u.reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3)).astype(np.uint8) if h % 2 == 0 and w % 2 == 0 else u[: h // 2 * 2, : w // 2 * 2]
+        v = v.reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3)).astype(np.uint8) if h % 2 == 0 and w % 2 == 0 else v[: h // 2 * 2, : w // 2 * 2]
+
+        header = b"VCAM" + w.to_bytes(4, "little") + h.to_bytes(4, "little") + (1).to_bytes(4, "little")
+        return header + y.tobytes() + u.tobytes() + v.tobytes()
+
+    def _current_image(self) -> Image.Image | None:
+        """取当前帧的 PIL Image（供 YUV 转换用）。"""
+        if self.source == "image":
+            return self._static_img
+        with self._lock:
+            data = self._latest
+        if data is None:
+            try:
+                data = self.grab()
+            except Exception:
+                return None
+        try:
+            return Image.open(io.BytesIO(data)).convert("RGB")
+        except Exception:
+            return None
+
     def status(self) -> dict:
         with self._lock:
             age = (time.time() * 1000 - self._last_ms) / 1000 if self._last_ms else None
@@ -221,6 +275,21 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(500, str(exc).encode(), "text/plain; charset=utf-8")
                     return
             self._send(200, data, "image/jpeg")
+            return
+
+        if path == "/frame.yuv":
+            # 原始 I420（YUV420P）+ 16 字节头。
+            # 手机端是原生 C++，没有 JPEG 解码器，直接收裸 YUV 最省事。
+            # 头格式（小端）：magic 'VCAM' | width u32 | height u32 | format u32(=1 表示 I420)
+            try:
+                data = self.capture.latest_i420()
+            except Exception as exc:
+                self._send(500, str(exc).encode(), "text/plain; charset=utf-8")
+                return
+            if data is None:
+                self._send(503, b"no frame yet", "text/plain; charset=utf-8")
+                return
+            self._send(200, data, "application/octet-stream")
             return
 
         if path == "/capture":
