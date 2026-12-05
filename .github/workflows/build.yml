@@ -90,7 +90,7 @@ jobs:
           set -e
           M=module-stage
           rm -rf "$M"
-          mkdir -p "$M/system/lib64" "$M/system/bin"
+          mkdir -p "$M/system/lib64" "$M/system/bin" "$GITHUB_WORKSPACE/out"
 
           cp module/module.prop "$M/"
           cp module/customize.sh "$M/"
