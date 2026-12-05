@@ -27,35 +27,38 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # ubuntu-latest 镜像自带 Android SDK（ANDROID_HOME 已设置）。
+      # 不装 android-actions/setup-android：该 action 会去装已废弃的 'tools' 包而失败。
+      - name: Install SDK packages
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools" 2>&1 | tail -5
 
       - name: Point Gradle at the SDK
         run: echo "sdk.dir=$ANDROID_HOME" > local.properties
 
+      - name: Show SDK state
+        run: |
+          ls "$ANDROID_HOME/platforms" || true
+          ls "$ANDROID_HOME/build-tools" || true
+
       - name: Build debug
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Build release (unsigned config, signed with demo keystore)
+      - name: Build release
         run: ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Collect APKs
         run: |
-          mkdir -p /tmp/out
-          find app/build/outputs/apk -name '*.apk' -exec cp {} /tmp/out/ \;
-          ls -la /tmp/out
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          find app/build/outputs/apk -name '*.apk' -exec cp {} "$GITHUB_WORKSPACE/out/" \;
+          ls -la "$GITHUB_WORKSPACE/out"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: vcam-apk
-          path: /tmp/out/*.apk
+          path: out/*.apk
           if-no-files-found: error
-
-      - name: Upload build reports on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-reports
-          path: android/test-app/app/build/reports/**
-          if-no-files-found: warn
