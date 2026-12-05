@@ -449,3 +449,66 @@ while true; do
   sleep 3
 done
 ```
+
+---
+
+## 十一、深入厂商 HAL（camerahalserver）的探索结果
+
+### 层次结构（实测）
+
+```
+App → cameraserver (Camera3Device, domain cameraserver)
+        → camerahalserver (MTK 厂商 HAL, domain mtk_hal_camera, pid 常驻)
+              → 内核 camera 驱动 / V4L2
+```
+
+`camerahalserver` 是 `/vendor/bin/hw/camerahalserver -> mt6989/camerahalserver`，
+SELinux 标签 `mtk_hal_camera_exec`，加载了 40+ 个 MTK 相机库
+（`libmtkcam.featurepipe.streaming.so`、`libcamalgo.fdft.so` 等）。
+
+### 能做的
+
+- **ptrace 可读 HAL 内存**：`/proc/<hal>/mem` 读到 ELF 头，无 AVC 拒绝
+- 注入器能 attach 并布置 dlopen 调用
+
+### 卡住的
+
+**dlopen 在 HAL 进程里失败（返回 0）**，路径为 `/data/local/tmp/...` 和
+`/system/lib64/...` 都试过。原因是厂商进程有**受限的链接器命名空间**，
+只允许从 `/vendor/lib64` 等少数目录加载。
+
+要绕过需要在 `/vendor/lib64` 下放置库（模块需要支持挂载 /vendor），
+属于额外工程。
+
+### 顺带修掉的注入器 bug
+
+HAL 进程的映射条目远超注入器原上限 4096 条，导致解析被截断后
+报「目标里找不到 libdl.so」。已把 `MAX_MAPS` 提到 32768。
+
+### 重要的架构判断
+
+MTK 的相机管线里，**ISP 硬件通过 DMA 直接把像素写入 gralloc 缓冲区**，
+CPU 侧通常不参与像素搬运。因此：
+
+> 往下层走并不能绕开「私有格式缓冲区怎么写」这个问题——
+> 任何层拿到的都是同一块 gralloc 缓冲区、同一种私有格式。
+
+也就是说：**覆盖不全的问题在 OutputStream 层已经解决**（实测三种流都能收到），
+真正的阻塞点是**写入私有格式缓冲区（0x1000，疑似 AFBC 压缩）**，
+这与在哪一层 hook 无关。
+
+### AFBC 实验（失败，已回滚）
+
+从 `libmtkcam_grallocutils.so` 挖出：
+
+```
+ro.vendor.afbc.enable = 3
+ro.vendor.arm.gralloc.no_afbc_usage_flags = 0x0200000000000000
+ro.vendor.arm.gralloc.no_afbc_usage_mask  = 0x1200000000000000
+toAfbcFormat(NSCam::EImageFormat)
+```
+
+尝试用 `resetprop ro.vendor.afbc.enable 0` 关闭 AFBC 并重启相机栈：
+
+**结果：相机直接起不来**，cameraserver 反复崩溃，所有 App 无法连相机。
+AFBC 是显示/相机共用的机制，不能全局关闭。已改回 `3` 并重启恢复。
