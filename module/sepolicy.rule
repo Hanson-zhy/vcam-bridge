@@ -1,11 +1,17 @@
-# 模块挂载进来的文件会被标成 system_file（KernelSU 不按原路径套用 file_contexts），
-# 而 cameraserver 域需要能读/映射/执行它才能把 libvcam.so 当注入库加载。
+# cameraserver 需要能读/映射/执行模块挂载进来的 libvcam.so（标签是 system_file）
 allow cameraserver system_file file { read open getattr map execute };
 
-# 内联 hook 需要改代码页，这会触发两条 SELinux 限制：
-#   execmem  —— 把匿名/COW 内存变为可执行
-#   execmod  —— 让「被修改过的」文件映射重新可执行
-# 实测：没有这两条时 mprotect(PROT_EXEC) 返回 EACCES，
-# 且 dmesg 里没有 AVC 记录（因为被审计限流），极易误判成内核限制。
-allow cameraserver self process execmem;
+# 内联 hook 要改代码页，会触发两条 SELinux 限制：
+#   execmod —— 让「被修改过的」文件映射重新可执行
+#   execmem —— 把匿名/COW 内存变为可执行
+#
+# 注意两个库的标签不同：
+#   libvcam.so            → system_file
+#   libcameraservice.so   → system_lib_file
+# 所以两条 execmod 都要给。
+#
+# 另注：`self` 关键字在本机 KernelSU 上解析通过但实测不生效，
+# 必须写显式域（cameraserver cameraserver）。
 allow cameraserver system_file file execmod;
+allow cameraserver system_lib_file file execmod;
+allow cameraserver cameraserver process execmem;

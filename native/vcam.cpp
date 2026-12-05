@@ -207,7 +207,10 @@ constexpr const char* SYM_SHARED =
     "RKNSt3__16vectorImNS8_9allocatorImEEEE";
 
 // GraphicBuffer 侧（libui.so）
-constexpr const char* SYM_GB_FROM     = "_ZN7android13GraphicBuffer4fromEP19ANativeWindowBuffer";
+// 不用 GraphicBuffer::from()：实测它在 cameraserver 里会往 libui 的只读段
+// （.eh_frame 区）写入而 SIGSEGV_ACCERR。改为自己用 handle 构造包装对象。
+constexpr const char* SYM_GB_CTOR     = "_ZN7android13GraphicBufferC1EPK13native_handleNS0_16HandleWrapMethodEjjijmj";
+constexpr const char* SYM_GB_DTOR     = "_ZN7android13GraphicBufferD1Ev";
 constexpr const char* SYM_GB_LOCK_YUV = "_ZN7android13GraphicBuffer9lockYCbCrEjP13android_ycbcr";
 constexpr const char* SYM_GB_UNLOCK   = "_ZN7android13GraphicBuffer6unlockEv";
 
@@ -219,9 +222,12 @@ constexpr int FMT_NV21       = 0x11;
 constexpr uint32_t USAGE_SW_RW = 0x3 | 0x30;
 
 // ---------------------------------------------------------------- 函数指针
-typedef void* (*fn_gb_from)(ANWB*);
+typedef void  (*fn_gb_ctor)(void*, const void* handle, int wrapMethod,
+                            uint32_t w, uint32_t h, int32_t fmt,
+                            uint32_t usage, uint64_t layerCount, uint32_t stride);
 typedef int   (*fn_gb_lock_yuv)(void*, uint32_t, android_ycbcr_t*);
 typedef int   (*fn_gb_unlock)(void*);
+typedef void  (*fn_gb_dtor)(void*);
 typedef void  (*fn_queue)(void*, void*, ANWB*, int, void*);
 
 fn_gb_from     g_gb_from      = nullptr;
@@ -273,14 +279,20 @@ void paint(ANWB* anwb) {
         return;
     }
 
-    void* gb = g_gb_from(anwb);
-    if (gb == nullptr) return;
+    if (anwb->handle == nullptr) return;
+
+    // 自己构造 GraphicBuffer 包装（HandleWrapMethod::WRAP_HANDLE = 0，不接管所有权）
+    alignas(64) static uint8_t gbStorage[1024];
+    g_gb_ctor(gbStorage, anwb->handle, 0,
+              (uint32_t)w, (uint32_t)h, fmt,
+              USAGE_SW_RW, 1u, (uint32_t)anwb->stride);
 
     android_ycbcr_t yc;
     memset(&yc, 0, sizeof(yc));
-    if (g_gb_lock_yuv(gb, USAGE_SW_RW, &yc) != 0 || yc.y == nullptr) {
+    if (g_gb_lock_yuv(gbStorage, USAGE_SW_RW, &yc) != 0 || yc.y == nullptr) {
         static std::atomic<int> warned{0};
         if (warned++ < 3) LOGE("lockYCbCr 失败 fmt=0x%x", fmt);
+        g_gb_dtor(gbStorage);
         return;
     }
 
@@ -306,7 +318,8 @@ void paint(ANWB* anwb) {
         }
     }
 
-    g_gb_unlock(gb);
+    g_gb_unlock(gbStorage);
+    g_gb_dtor(gbStorage);
 
     if (seq == 0) {
         LOGI("首帧已替换: %dx%d stride=%d fmt=0x%x ystride=%zu cstride=%zu chroma_step=%zu",
@@ -365,10 +378,11 @@ __attribute__((constructor)) void vcamInit() {
         return;
     }
 
-    g_gb_from     = (fn_gb_from)sym(hUi, SYM_GB_FROM);
+    g_gb_ctor     = (fn_gb_ctor)sym(hUi, SYM_GB_CTOR);
+    g_gb_dtor     = (fn_gb_dtor)sym(hUi, SYM_GB_DTOR);
     g_gb_lock_yuv = (fn_gb_lock_yuv)sym(hUi, SYM_GB_LOCK_YUV);
     g_gb_unlock   = (fn_gb_unlock)sym(hUi, SYM_GB_UNLOCK);
-    if (!g_gb_from || !g_gb_lock_yuv || !g_gb_unlock) {
+    if (!g_gb_ctor || !g_gb_dtor || !g_gb_lock_yuv || !g_gb_unlock) {
         LOGE("GraphicBuffer 相关符号缺失，无法替换");
         return;
     }
