@@ -538,6 +538,47 @@ ANWB* paint(ANWB* anwb, void* window) {
         }
     }
 
+    // ---- 实验：复制 handle，把 format 从 0x1000 改成 0x11 ----
+    // 依据：dump 出的私有数据里 ints[3] 与 ints[16] 均为 4096(=0x1000)，
+    // 且紧邻 width=2340 / height=1080，符合私有 handle 的常规布局。
+    // 只做 lock 验证（不写像素），避免布局误判导致内存破坏。
+    if (fmt == FMT_PRIVATE_1000 && anwb->handle != nullptr) {
+        static std::atomic<int> done{0};
+        if (done.fetch_add(1) < 1) {
+            const native_handle_local* src = (const native_handle_local*)anwb->handle;
+            size_t csz = sizeof(native_handle_local) +
+                         (size_t)(src->numFds + src->numInts) * sizeof(int);
+            void* cp = mmap(nullptr, csz + 64, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (cp != MAP_FAILED) {
+                memcpy(cp, src, csz);
+                native_handle_local* dst = (native_handle_local*)cp;
+                int* dstInts = dst->data + dst->numFds;
+                LOGI("伪装实验: 原 ints[3]=%d ints[16]=%d", dstInts[3], dstInts[16]);
+                dstInts[3] = FMT_NV21;
+                dstInts[16] = FMT_NV21;
+
+                // 用伪装后的 handle 构造包装对象
+                void* mem2 = mmap(nullptr, 2048, PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (mem2 != MAP_FAILED && g_gb_ctor != nullptr) {
+                    memset(mem2, 0, 2048);
+                    g_gb_ctor(mem2, cp, 0, (uint32_t)w, (uint32_t)h,
+                              FMT_NV21, USAGE_SW_RW, 1u, (uint32_t)anwb->stride);
+                    android_ycbcr_t yc2;
+                    memset(&yc2, 0, sizeof(yc2));
+                    int r2 = g_gb_lock_yuv ? g_gb_lock_yuv(mem2, USAGE_SW_RW, &yc2) : -1;
+                    LOGI("伪装实验: lockYCbCr 返回 %d, y=%p cb=%p cr=%p ystride=%zu cstride=%zu step=%zu",
+                         r2, yc2.y, yc2.cb, yc2.cr, yc2.ystride, yc2.cstride, yc2.chroma_step);
+                    if (r2 == 0 && yc2.y != nullptr && g_gb_unlock) {
+                        g_gb_unlock(mem2);
+                    }
+                    LOGI("伪装实验: 结论 = %s", (r2 == 0 && yc2.y) ? "改 format 后能锁 ✅" : "仍然锁不住 ❌");
+                }
+            }
+        }
+    }
+
     if (anwb->handle == nullptr) {
         static std::atomic<int> d3{0};
         if (d3.fetch_add(1) < 3) LOGE("handle 为空，跳过（fmt=0x%x %dx%d）", fmt, w, h);
