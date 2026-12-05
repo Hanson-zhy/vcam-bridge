@@ -196,6 +196,14 @@ struct ANWB {
     void* reserved_proc[7];
 };
 
+// native_handle_t 的最小本地定义（NDK 未暴露 cutils 头）
+struct native_handle_local {
+    int version;
+    int numFds;
+    int numInts;
+    int data[0];
+};
+
 struct android_ycbcr_t {
     void* y;
     void* cb;
@@ -368,7 +376,7 @@ void paint(ANWB* anwb, void* window) {
     if (fmt == FMT_PRIVATE_1000) {
         static std::atomic<int> dumped{0};
         if (dumped.fetch_add(1) < 2) {
-            const native_handle_t* h = (const native_handle_t*)anwb->handle;
+            const native_handle_local* h = (const native_handle_local*)anwb->handle;
             LOGI("0x1000 dump: handle=%p ver=%d numFds=%d numInts=%d",
                  h, h ? h->version : -1, h ? h->numFds : -1, h ? h->numInts : -1);
             if (h && h->numInts >= 8) {
