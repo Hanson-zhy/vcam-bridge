@@ -45,6 +45,16 @@ namespace {
 // 直接搬移无需重定位。
 // =====================================================================
 
+/**
+ * trampoline 池，放在本库的代码段里。
+ *
+ * 不能用 mmap 申请匿名内存：Android 10+ 的 W^X 策略禁止同时可写可执行
+ * 的匿名映射（execmem），实测 mmap(PROT_RWX, MAP_ANON) 返回 EACCES(errno 13)。
+ * 放在 .text 里则是文件映射，mprotect 成 RW 写入、再改回 RX 是允许的。
+ */
+extern "C" __attribute__((section(".text"), used, aligned(16), visibility("default")))
+const unsigned char g_tramp_pool[512] = {0};
+
 struct InlineHook {
     void* target = nullptr;
     void* trampoline = nullptr;
@@ -56,13 +66,25 @@ struct InlineHook {
 static InlineHook g_outHook;
 static InlineHook g_sharedHook;
 
-/** 把地址所在页改成可写可执行（代码段通常是私有映射，COW 允许）。 */
-static bool make_rwx(void* addr, size_t len) {
+/** 把地址所在页改成「可读可写、不可执行」——严格 W^X，写完再改回可执行。 */
+static bool make_writable(void* addr, size_t len) {
     uintptr_t page = reinterpret_cast<uintptr_t>(addr) & ~(uintptr_t)(getpagesize() - 1);
     size_t total = ((reinterpret_cast<uintptr_t>(addr) + len) - page);
-    int r = mprotect(reinterpret_cast<void*>(page), total, PROT_READ | PROT_WRITE | PROT_EXEC);
+    int r = mprotect(reinterpret_cast<void*>(page), total, PROT_READ | PROT_WRITE);
     if (r != 0) {
-        LOGE("mprotect 失败 addr=%p errno=%d", addr, errno);
+        LOGE("mprotect(RW) 失败 addr=%p errno=%d", addr, errno);
+        return false;
+    }
+    return true;
+}
+
+/** 改回「可读可执行、不可写」。 */
+static bool make_executable(void* addr, size_t len) {
+    uintptr_t page = reinterpret_cast<uintptr_t>(addr) & ~(uintptr_t)(getpagesize() - 1);
+    size_t total = ((reinterpret_cast<uintptr_t>(addr) + len) - page);
+    int r = mprotect(reinterpret_cast<void*>(page), total, PROT_READ | PROT_EXEC);
+    if (r != 0) {
+        LOGE("mprotect(RX) 失败 addr=%p errno=%d", addr, errno);
         return false;
     }
     return true;
@@ -71,12 +93,18 @@ static bool make_rwx(void* addr, size_t len) {
 static bool install_hook(InlineHook& h, const char* tag) {
     if (h.target == nullptr || h.replace == nullptr) return false;
 
-    // 1) 分配 trampoline（RWX 页）
-    size_t page = (size_t)getpagesize();
-    void* tramp = mmap(nullptr, page, PROT_READ | PROT_WRITE | PROT_EXEC,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (tramp == MAP_FAILED) {
-        LOGE("%s: trampoline mmap 失败 errno=%d", tag, errno);
+    // 1) 从 .text 里的池中取一块（每块 64 字节，够放 16 字节原码 + 16 字节跳回）
+    static std::atomic<int> poolIdx{0};
+    int idx = poolIdx.fetch_add(1);
+    if (idx * 64 + 64 > (int)sizeof(g_tramp_pool)) {
+        LOGE("%s: trampoline 池已满", tag);
+        return false;
+    }
+    uint8_t* tramp = (uint8_t*)(g_tramp_pool + idx * 64);
+
+    // 池在代码段里，先改成可写才能填内容
+    if (!make_writable(tramp, 64)) {
+        LOGE("%s: trampoline 池无法改为可写", tag);
         return false;
     }
     h.trampoline = tramp;
@@ -97,7 +125,7 @@ static bool install_hook(InlineHook& h, const char* tag) {
     memcpy(t + 24, &back, 8);
 
     // 4) 改写目标前 16 字节：跳进 replace
-    if (!make_rwx(tgt, 16)) {
+    if (!make_writable(tgt, 16)) {
         LOGE("%s: 无法写入目标代码页", tag);
         return false;
     }
@@ -110,6 +138,10 @@ static bool install_hook(InlineHook& h, const char* tag) {
 
     __builtin___clear_cache((char*)tgt, (char*)tgt + 16);
     __builtin___clear_cache((char*)t, (char*)t + 32);
+
+    // 目标代码页与 trampoline 池都改回「可执行、不可写」
+    make_executable(tgt, 16);
+    make_executable(t, 64);
 
     h.ok = true;
     LOGI("%s: 已安装 target=%p trampoline=%p replace=%p", tag, h.target, h.trampoline, h.replace);
