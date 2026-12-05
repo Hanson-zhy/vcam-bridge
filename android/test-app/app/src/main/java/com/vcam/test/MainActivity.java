@@ -74,6 +74,21 @@ public class MainActivity extends Activity {
         root.addView(scroll);
         setContentView(root);
 
+        // 先尝试引导虚拟相机（官方 VirtualCamera API），结果只记录不阻塞
+        try {
+            String boot = VcamBootstrapper.bootstrap(this);
+            Log.i(TAG, "===== virtual camera bootstrap =====\n" + boot);
+            try {
+                java.io.FileOutputStream f = new java.io.FileOutputStream(
+                        new java.io.File(getFilesDir(), "bootstrap.txt"));
+                f.write(boot.getBytes("UTF-8"));
+                f.close();
+            } catch (Throwable ignore) { }
+            statusView.setText("引导结果:\n" + boot + "\n");
+        } catch (Throwable t) {
+            Log.e(TAG, "bootstrap 崩了", t);
+        }
+
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, 100);
             return;
