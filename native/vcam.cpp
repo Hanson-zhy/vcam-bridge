@@ -321,6 +321,18 @@ constexpr const char* SYM_GB_CTOR_ALLOC =
     "_ZN7android13GraphicBufferC1EjjijNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE";
 
 // HAL_PIXEL_FORMAT_YCbCr_420_888 / NV21
+// AFBC 是按 usage 标志决定的（来自 MTK libmtkcam_grallocutils.so）：
+//   no_afbc_usage_flags = 0x0200000000000000  (bit 57)
+//   no_afbc_usage_mask  = 0x1200000000000000
+// 相机输出流的 usage 由 getEndpointUsage() 决定，随后被
+// native_window_set_usage(mConsumer, mUsage) 设给 Surface。
+// 在这里 OR 进 bit57，gralloc 就会分配非压缩（可 CPU lock）的缓冲区。
+constexpr const char* SYM_GET_USAGE_OUT =
+    "_ZN7android7camera319Camera3OutputStream16getEndpointUsageEPm";
+constexpr const char* SYM_GET_USAGE_SHARED =
+    "_ZN7android7camera325Camera3SharedOutputStream16getEndpointUsageEPm";
+constexpr uint64_t NO_AFBC_BIT = 0x0200000000000000ULL;
+
 constexpr int FMT_YUV420_888    = 0x23;
 constexpr int FMT_NV21          = 0x11;
 // HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED —— 由 gralloc 决定实际布局，
