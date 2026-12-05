@@ -56,11 +56,14 @@ namespace {
 // 否则它和正在执行的构造函数代码共用一页，而写入时需要把页设为
 // 「可写不可执行」，会立刻让当前指令段 SIGSEGV（实测踩过，
 // 表现为 cameraserver 反复崩溃重启）。
-// 关键：这里**不能**用 const。
-// 实测 const 版本下，对池的 memcpy 被编译器当作「写 const 对象」直接优化掉，
-// 池内容始终是全 0，跳进去就 SIGILL。改成非 const 后写入正常。
+// 这里必须用 const：
+//   非 const 会让该段带上写标志，链接器据此生成「同时可写可执行」的段，
+//   而 Android 链接器直接拒绝加载这种库
+//   （error: has load segments that are both writable and executable）。
+// 但 const 对象写入属于 UB，普通 memcpy 会被编译器优化掉，池永远是全 0。
+// 折中：声明为 const volatile，用 volatile 存储写入，编译器无法删除。
 extern "C" __attribute__((section(".text.tramp"), used, aligned(4096), visibility("default")))
-unsigned char g_tramp_pool[4096] = {0};
+const volatile unsigned char g_tramp_pool[4096] = {0};
 
 struct InlineHook {
     void* target = nullptr;
@@ -126,14 +129,18 @@ static bool install_hook(InlineHook& h, const char* tag) {
     // 2) 保存原前 16 字节
     memcpy(h.saved, tgt, 16);
 
-    // 3) trampoline = 原始 16 字节 + 跳回 target+16
-    memcpy(t, h.saved, 16);
+    // 3) trampoline = 原始 16 字节 + 跳回 target+16，用 volatile 写避免被优化
+    uint8_t code[32];
+    memcpy(code, h.saved, 16);
     uint64_t back = (uint64_t)(tgt + 16);
-    // ldr x17, #8 ; br x17 ; <addr>
-    uint32_t* t32 = (uint32_t*)(t + 16);
-    t32[0] = 0x58000051u;   // ldr x17, #8
-    t32[1] = 0xD61F0220u;   // br  x17
-    memcpy(t + 24, &back, 8);
+    uint32_t* c32 = (uint32_t*)(code + 16);
+    c32[0] = 0x58000051u;   // ldr x17, #8
+    c32[1] = 0xD61F0220u;   // br  x17
+    memcpy(code + 24, &back, 8);
+    {
+        volatile uint8_t* v = t;
+        for (int i = 0; i < 32; ++i) v[i] = code[i];
+    }
 
     // 4) 改写目标前 16 字节：跳进 replace
     if (!make_writable(tgt, 16)) {
