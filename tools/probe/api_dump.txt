@@ -1,0 +1,306 @@
+
+=== android.companion.virtual.VirtualDeviceManager ===
+  modifiers: public final
+  extends: java.lang.Object
+  <init>(android.companion.virtual.IVirtualDeviceManager, android.content.Context)
+  public android.companion.virtual.VirtualDeviceManager$VirtualDevice createVirtualDevice(int, android.companion.virtual.VirtualDeviceParams)
+  public java.util.Set getAllPersistentDeviceIds()
+  public android.os.IBinder getAudioFocusEnvironment(int)
+  public int getAudioPlaybackSessionId(int)
+  public int getAudioRecordingSessionId(int)
+  public android.companion.virtual.computercontrol.ComputerControlConsentManager getComputerControlConsentManager()
+  public int getDeviceIdForDisplayId(int)
+  public int getDevicePolicy(int, int)
+  public int getDevicePolicyForDisplayId(int, int)
+  public java.lang.CharSequence getDisplayNameForPersistentDeviceId(java.lang.String)
+  public android.companion.virtual.VirtualDevice getVirtualDevice(int)
+  public java.util.List getVirtualDevices()
+  public boolean isComputerControlAvailable(int)
+  public boolean isPackageApprovedToRunComputerControlAutomation(java.lang.String, int)
+  public boolean isPackageTargetableForComputerControlAutomation(java.lang.String, int)
+  public boolean isValidVirtualDeviceId(int)
+  public static boolean isVirtualCameraSupported()
+  public boolean isVirtualDeviceOwnedMirrorDisplay(int)
+  public void playSoundEffect(int, int)
+  public void registerAutomatedPackageListener(java.util.concurrent.Executor, android.companion.virtual.computercontrol.AutomatedPackageListener)
+  public void registerVirtualDeviceListener(java.util.concurrent.Executor, android.companion.virtual.VirtualDeviceManager$VirtualDeviceListener)
+  public void requestComputerControlSession(android.companion.virtual.computercontrol.ComputerControlSessionParams, java.util.concurrent.Executor, android.companion.virtual.computercontrol.ComputerControlSession$Callback)
+  public void unregisterAutomatedPackageListener(android.companion.virtual.computercontrol.AutomatedPackageListener)
+  public void unregisterVirtualDeviceListener(android.companion.virtual.VirtualDeviceManager$VirtualDeviceListener)
+  field int COMPUTER_CONTROL_VERSION
+  field int LAUNCH_FAILURE_NO_ACTIVITY
+  field int LAUNCH_FAILURE_PENDING_INTENT_CANCELED
+  field int LAUNCH_SUCCESS
+  field java.lang.String PERSISTENT_DEVICE_ID_DEFAULT
+  field java.lang.String TAG
+  field java.util.List mAutomatedPackageListeners
+  field android.content.Context mContext
+  field android.companion.virtual.IVirtualDeviceManager mService
+  field java.util.List mVirtualDeviceListeners
+
+=== android.companion.virtual.VirtualDevice ===
+  modifiers: public final
+  extends: java.lang.Object
+  <init>(android.companion.virtual.IVirtualDevice, int, int, java.lang.String, java.lang.String, java.lang.CharSequence)
+  <init>(android.os.Parcel)
+  <init>(android.os.Parcel, android.companion.virtual.VirtualDevice-IA)
+  public int describeContents()
+  public int getDeviceId()
+  public int getDeviceProfile()
+  public int[] getDisplayIds()
+  public java.lang.CharSequence getDisplayName()
+  public java.lang.String getName()
+  public java.lang.String getPersistentDeviceId()
+  public boolean hasCustomAudioInputSupport()
+  public boolean hasCustomCameraSupport()
+  public boolean hasCustomSensorSupport()
+  public java.lang.String toString()
+  public void writeToParcel(android.os.Parcel, int)
+  field android.os.Parcelable$Creator CREATOR
+  field int DEVICE_PROFILE_APP_STREAMING
+  field int DEVICE_PROFILE_AUTOMOTIVE_PROJECTION
+  field int DEVICE_PROFILE_COMPUTER_CONTROL
+  field int DEVICE_PROFILE_NEARBY_DEVICE_STREAMING
+  field int DEVICE_PROFILE_SHELL
+  field int DEVICE_PROFILE_UNKNOWN
+  field int DEVICE_PROFILE_VIRTUAL_DEVICE
+  field java.lang.CharSequence mDisplayName
+  field int mId
+  field java.lang.String mName
+  field java.lang.String mPersistentId
+  field int mProfile
+  field android.companion.virtual.IVirtualDevice mVirtualDevice
+
+=== android.companion.virtual.VirtualDeviceParams ===
+  modifiers: public final
+  extends: java.lang.Object
+  <init>(int, java.util.Set, java.util.Set, int, java.util.Set, int, java.util.Set, java.lang.String, android.util.SparseIntArray, android.content.ComponentName, android.content.ComponentName, java.util.List, android.companion.virtual.sensor.IVirtualSensorCallback, int, int, long, long, boolean, android.companion.virtual.ViewConfigurationParams)
+  <init>(int, java.util.Set, java.util.Set, int, java.util.Set, int, java.util.Set, java.lang.String, android.util.SparseIntArray, android.content.ComponentName, android.content.ComponentName, java.util.List, android.companion.virtual.sensor.IVirtualSensorCallback, int, int, long, long, boolean, android.companion.virtual.ViewConfigurationParams, android.companion.virtual.VirtualDeviceParams-IA)
+  <init>(android.os.Parcel)
+  <init>(android.os.Parcel, android.companion.virtual.VirtualDeviceParams-IA)
+  public int describeContents()
+  public void dump(java.io.PrintWriter, java.lang.String)
+  public boolean equals(java.lang.Object)
+  public java.util.Set getAllowedActivities()
+  public java.util.Set getAllowedCrossTaskNavigations()
+  public java.util.Set getAllowedUsers()
+  public int getAudioPlaybackSessionId()
+  public int getAudioRecordingSessionId()
+  public java.util.Set getBlockedActivities()
+  public java.util.Set getBlockedCrossTaskNavigations()
+  public int getDefaultActivityPolicy()
+  public int getDefaultNavigationPolicy()
+  public android.util.SparseIntArray getDevicePolicies()
+  public int getDevicePolicy(int)
+  public java.time.Duration getDimDuration()
+  public android.content.ComponentName getHomeComponent()
+  public android.content.ComponentName getInputMethodComponent()
+  public int getLockState()
+  public java.lang.String getName()
+  public java.time.Duration getScreenOffTimeout()
+  public java.util.Set getUsersWithMatchingAccounts()
+  public android.companion.virtual.ViewConfigurationParams getViewConfigurationParams()
+  public android.companion.virtual.sensor.IVirtualSensorCallback getVirtualSensorCallback()
+  public java.util.List getVirtualSensorConfigs()
+  public int hashCode()
+  public boolean isLocalDeviceOnly()
+  public java.lang.String toString()
+  public void writeToParcel(android.os.Parcel, int)
+  field int ACTIVITY_POLICY_DEFAULT_ALLOWED
+  field int ACTIVITY_POLICY_DEFAULT_BLOCKED
+  field android.os.Parcelable$Creator CREATOR
+  field int DEVICE_POLICY_CUSTOM
+  field int DEVICE_POLICY_DEFAULT
+  field int DEVICE_POLICY_INVALID
+  field int LOCK_STATE_ALWAYS_UNLOCKED
+  field int LOCK_STATE_DEFAULT
+  field int NAVIGATION_POLICY_DEFAULT_ALLOWED
+  field int NAVIGATION_POLICY_DEFAULT_BLOCKED
+  field int POLICY_TYPE_ACTIVITY
+  field int POLICY_TYPE_AUDIO
+  field int POLICY_TYPE_BLOCKED_ACTIVITY
+  field int POLICY_TYPE_CAMERA
+  field int POLICY_TYPE_CLIPBOARD
+  field int POLICY_TYPE_DEFAULT_DEVICE_CAMERA_ACCESS
+  field int POLICY_TYPE_RECENTS
+  field int POLICY_TYPE_SENSORS
+  field int POLICY_TYPE_THERMAL
+  field android.util.ArraySet mActivityPolicyExemptions
+  field android.util.ArraySet mAllowedUsers
+  field int mAudioPlaybackSessionId
+  field int mAudioRecordingSessionId
+  field android.util.ArraySet mCrossTaskNavigationExemptions
+  field int mDefaultActivityPolicy
+  field int mDefaultNavigationPolicy
+  field android.util.SparseIntArray mDevicePolicies
+  field long mDimDuration
+  field android.content.ComponentName mHomeComponent
+  field android.content.ComponentName mInputMethodComponent
+  field boolean mLocalDeviceOnly
+  field int mLockState
+  field java.lang.String mName
+  field long mScreenOffTimeout
+  field android.util.ArraySet mUsersWithMatchingAccounts
+  field android.companion.virtual.ViewConfigurationParams mViewConfigurationParams
+  field android.companion.virtual.sensor.IVirtualSensorCallback mVirtualSensorCallback
+  field java.util.List mVirtualSensorConfigs
+
+=== android.companion.virtual.VirtualDeviceParams$Builder ===
+  modifiers: public static final
+  extends: java.lang.Object
+  <init>()
+  public android.companion.virtual.VirtualDeviceParams$Builder addVirtualSensorConfig(android.companion.virtual.sensor.VirtualSensorConfig)
+  public android.companion.virtual.VirtualDeviceParams build()
+  public android.companion.virtual.VirtualDeviceParams$Builder setAllowedActivities(java.util.Set)
+  public android.companion.virtual.VirtualDeviceParams$Builder setAllowedCrossTaskNavigations(java.util.Set)
+  public android.companion.virtual.VirtualDeviceParams$Builder setAllowedUsers(java.util.Set)
+  public android.companion.virtual.VirtualDeviceParams$Builder setAudioPlaybackSessionId(int)
+  public android.companion.virtual.VirtualDeviceParams$Builder setAudioRecordingSessionId(int)
+  public android.companion.virtual.VirtualDeviceParams$Builder setBlockedActivities(java.util.Set)
+  public android.companion.virtual.VirtualDeviceParams$Builder setBlockedCrossTaskNavigations(java.util.Set)
+  public android.companion.virtual.VirtualDeviceParams$Builder setDevicePolicy(int, int)
+  public android.companion.virtual.VirtualDeviceParams$Builder setDimDuration(java.time.Duration)
+  public android.companion.virtual.VirtualDeviceParams$Builder setHomeComponent(android.content.ComponentName)
+  public android.companion.virtual.VirtualDeviceParams$Builder setInputMethodComponent(android.content.ComponentName)
+  public android.companion.virtual.VirtualDeviceParams$Builder setLocalDeviceOnly(boolean)
+  public android.companion.virtual.VirtualDeviceParams$Builder setLockState(int)
+  public android.companion.virtual.VirtualDeviceParams$Builder setName(java.lang.String)
+  public android.companion.virtual.VirtualDeviceParams$Builder setScreenOffTimeout(java.time.Duration)
+  public android.companion.virtual.VirtualDeviceParams$Builder setUsersWithMatchingAccounts(java.util.Set)
+  public android.companion.virtual.VirtualDeviceParams$Builder setViewConfigurationParams(android.companion.virtual.ViewConfigurationParams)
+  public android.companion.virtual.VirtualDeviceParams$Builder setVirtualSensorCallback(java.util.concurrent.Executor, android.companion.virtual.sensor.VirtualSensorCallback)
+  public android.companion.virtual.VirtualDeviceParams$Builder setVirtualSensorDirectChannelCallback(java.util.concurrent.Executor, android.companion.virtual.sensor.VirtualSensorDirectChannelCallback)
+  field java.time.Duration INFINITE_TIMEOUT
+  field java.util.Set mActivityPolicyExemptions
+  field java.util.Set mAllowedUsers
+  field int mAudioPlaybackSessionId
+  field int mAudioRecordingSessionId
+  field java.util.Set mCrossTaskNavigationExemptions
+  field int mDefaultActivityPolicy
+  field boolean mDefaultActivityPolicyConfigured
+  field int mDefaultNavigationPolicy
+  field boolean mDefaultNavigationPolicyConfigured
+  field android.util.SparseIntArray mDevicePolicies
+  field java.time.Duration mDimDuration
+  field android.content.ComponentName mHomeComponent
+  field android.content.ComponentName mInputMethodComponent
+  field boolean mLocalDeviceOnly
+  field int mLockState
+  field java.lang.String mName
+  field java.time.Duration mScreenOffTimeout
+  field java.util.Set mUsersWithMatchingAccounts
+  field android.companion.virtual.ViewConfigurationParams mViewConfigurationParams
+  field android.companion.virtual.sensor.VirtualSensorCallback mVirtualSensorCallback
+  field java.util.concurrent.Executor mVirtualSensorCallbackExecutor
+  field java.util.List mVirtualSensorConfigs
+  field android.companion.virtual.sensor.VirtualSensorDirectChannelCallback mVirtualSensorDirectChannelCallback
+  field java.util.concurrent.Executor mVirtualSensorDirectChannelCallbackExecutor
+
+=== android.companion.virtual.camera.VirtualCamera ===
+  modifiers: public final
+  extends: java.lang.Object
+  <init>(android.companion.virtual.IVirtualDevice, java.lang.String, android.companion.virtual.camera.VirtualCameraConfig)
+  public void close()
+  public void closeSessionOnError()
+  public android.companion.virtual.camera.VirtualCameraConfig getConfig()
+  public java.lang.String getId()
+  public static boolean isSupported()
+  field java.lang.String mCameraId
+  field android.companion.virtual.camera.VirtualCameraConfig mConfig
+  field android.companion.virtual.IVirtualDevice mVirtualDevice
+  field java.lang.Boolean sVirtualCameraSupported
+
+=== android.companion.virtual.camera.VirtualCameraConfig ===
+  modifiers: public final
+  extends: java.lang.Object
+  <init>(android.os.Parcel)
+  <init>(android.os.Parcel, android.companion.virtual.camera.VirtualCameraConfig-IA)
+  <init>(java.lang.String, java.util.Set, java.util.concurrent.Executor, android.companion.virtual.camera.VirtualCameraCallback, int, int, boolean, android.hardware.camera2.CameraCharacteristics, boolean)
+  <init>(java.lang.String, java.util.Set, java.util.concurrent.Executor, android.companion.virtual.camera.VirtualCameraCallback, int, int, boolean, android.hardware.camera2.CameraCharacteristics, boolean, android.companion.virtual.camera.VirtualCameraConfig-IA)
+  public int describeContents()
+  public android.companion.virtual.camera.IVirtualCameraCallback getCallback()
+  public android.hardware.camera2.CameraCharacteristics getCameraCharacteristics()
+  private static android.hardware.camera2.CameraCharacteristics getDefaultVirtualCameraCharacteristics()
+  public int getLensFacing()
+  public java.lang.String getName()
+  public int getSensorOrientation()
+  public java.util.Set getStreamConfigs()
+  public boolean isConcurrentStreamConfigSupported()
+  private static boolean isFormatSupported(int)
+  public boolean isPerFrameCameraMetadataEnabled()
+  public java.lang.String toString()
+  public void writeToParcel(android.os.Parcel, int)
+  field android.os.Parcelable$Creator CREATOR
+  field android.hardware.camera2.CameraCharacteristics DEFAULT_VIRTUAL_CAMERA_CHARACTERISTICS
+  field int LENS_FACING_UNKNOWN
+  field int SENSOR_ORIENTATION_0
+  field int SENSOR_ORIENTATION_180
+  field int SENSOR_ORIENTATION_270
+  field int SENSOR_ORIENTATION_90
+  field java.util.Set SUPPORTED_FORMATS
+  field android.companion.virtual.camera.IVirtualCameraCallback mCallback
+  field android.hardware.camera2.CameraCharacteristics mCameraCharacteristics
+  field boolean mIsMultiStreamEnabled
+  field int mLensFacing
+  field java.lang.String mName
+  field boolean mPerFrameCameraMetadataEnabled
+  field int mSensorOrientation
+  field java.util.Set mStreamConfigurations
+
+=== android.companion.virtual.camera.VirtualCameraConfig$Builder ===
+  modifiers: public static final
+  extends: java.lang.Object
+  <init>(java.lang.String)
+  public android.companion.virtual.camera.VirtualCameraConfig$Builder addStreamConfig(int, int, int, int)
+  public android.companion.virtual.camera.VirtualCameraConfig build()
+  public android.companion.virtual.camera.VirtualCameraConfig$Builder setCameraCharacteristics(android.hardware.camera2.CameraCharacteristics)
+  public android.companion.virtual.camera.VirtualCameraConfig$Builder setConcurrentStreamConfigSupported(boolean)
+  public android.companion.virtual.camera.VirtualCameraConfig$Builder setLensFacing(int)
+  public android.companion.virtual.camera.VirtualCameraConfig$Builder setPerFrameCameraMetadataEnabled(boolean)
+  public android.companion.virtual.camera.VirtualCameraConfig$Builder setSensorOrientation(int)
+  public android.companion.virtual.camera.VirtualCameraConfig$Builder setVirtualCameraCallback(java.util.concurrent.Executor, android.companion.virtual.camera.VirtualCameraCallback)
+  field android.companion.virtual.camera.VirtualCameraCallback mCallback
+  field java.util.concurrent.Executor mCallbackExecutor
+  field android.hardware.camera2.CameraCharacteristics mCameraCharacteristics
+  field boolean mIsMultiStreamEnabled
+  field int mLensFacing
+  field java.lang.String mName
+  field boolean mPerFrameCameraMetadataEnabled
+  field int mSensorOrientation
+  field android.util.ArraySet mStreamConfigurations
+  field int mStreamIndex
+
+=== android.companion.virtual.camera.VirtualCameraCallback ===
+  modifiers: public abstract interface
+  public void onConfigureSession(android.companion.virtual.camera.VirtualCameraSessionConfig, java.util.function.ObjLongConsumer)
+  public void onOpenCamera()
+  public void onProcessCaptureRequest(int, long)
+  public void onProcessCaptureRequest(int, long, android.hardware.camera2.CaptureRequest)
+  public abstract void onStreamClosed(int)
+  public abstract void onStreamConfigured(int, android.view.Surface, int, int, int)
+
+=== android.companion.virtual.camera.VirtualCameraStreamConfig ===
+  modifiers: public final
+  extends: java.lang.Object
+  <init>(int, int, int, int, int)
+  <init>(android.os.Parcel)
+  <init>(android.os.Parcel, android.companion.virtual.camera.VirtualCameraStreamConfig-IA)
+  public int describeContents()
+  public boolean equals(java.lang.Object)
+  public int getFormat()
+  public int getHeight()
+  public int getMaximumFramesPerSecond()
+  public int getStreamIndex()
+  public int getWidth()
+  public int hashCode()
+  public void writeToParcel(android.os.Parcel, int)
+  field android.os.Parcelable$Creator CREATOR
+  field int MAX_FPS_UPPER_LIMIT
+  field int mFormat
+  field int mHeight
+  field int mMaxFps
+  field int mStreamIndex
+  field int mWidth
+
+=== android.companion.virtual.camera.VirtualCameraStreamConfig$Builder ===
+  !! 不存在: java.lang.ClassNotFoundException: android.companion.virtual.camera.VirtualCameraStreamConfig$Builder
