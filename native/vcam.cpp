@@ -337,6 +337,12 @@ constexpr uint64_t NO_AFBC_BIT  = 0x0200000000000000ULL;
 // （GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT / GL_INVALID_OPERATION）。
 // 补上这一位即可让 GPU 渲染进去，同时保持 AFBC 压缩不变（HAL 不受影响）。
 constexpr uint64_t HW_RENDER_BIT = 0x0000000000000200ULL;
+// Surface::query(int what, int* value)。what==NATIVE_WINDOW_FORMAT(2) 时
+// 返回的是该 Surface 的缓冲区格式。MTK 的 gralloc 会把 App 请求的
+// PRIVATE(0x22) 报成 0x1000，cameraservice 据此把整条链路配置成 UFBC。
+// 在这里谎报成 0x11(NV21)，cameraservice 就会按 NV21 配置 ISP 与 BufferQueue。
+constexpr const char* SYM_SURFACE_QUERY = "_ZNK7android7Surface5queryEiPi";
+constexpr int NATIVE_WINDOW_FORMAT = 2;
 
 constexpr int FMT_YUV420_888    = 0x23;
 constexpr int FMT_NV21          = 0x11;
@@ -378,6 +384,9 @@ fn_gb_ctor_alloc g_gb_ctor_alloc = nullptr;
 fn_get_usage   g_orig_usage_out    = nullptr;
 fn_get_usage   g_orig_usage_shared = nullptr;
 static InlineHook g_usageOutHook, g_usageSharedHook;
+static InlineHook g_queryHook;
+typedef int32_t (*fn_query)(const void*, int, int*);
+static fn_query g_orig_query = nullptr;
 fn_preview     g_orig_preview = nullptr;
 fn_hal         g_orig_hal     = nullptr;
 
@@ -1125,6 +1134,16 @@ static void try_hal_mode() {
     LOGI("HAL 计数钩子安装完毕");
 }
 
+int32_t hookSurfaceQuery(const void* thiz, int what, int* value) {
+    int32_t r = g_orig_query ? g_orig_query(thiz, what, value) : -1;
+    if (r == 0 && what == NATIVE_WINDOW_FORMAT && value != nullptr &&
+        *value == FMT_PRIVATE_1000) {
+        *value = FMT_NV21;
+        if (should_log("surfq")) LOGI("Surface::query(FORMAT): 0x1000 -> 0x11");
+    }
+    return r;
+}
+
 // ---------------------------------------------------------------- 初始化
 void* sym(void* handle, const char* name) {
     void* p = handle ? dlsym(handle, name) : nullptr;
@@ -1233,6 +1252,18 @@ __attribute__((constructor)) void vcamInit() {
         g_usageSharedHook.replace = (void*)hookUsageShared;
         if (install_hook(g_usageSharedHook, "getEndpointUsage(shared)")) {
             g_orig_usage_shared = (fn_get_usage)g_usageSharedHook.trampoline;
+        }
+    }
+
+    void* hGui = dlopen("libgui.so", RTLD_NOW);
+    if (hGui != nullptr) {
+        void* pQ = sym(hGui, SYM_SURFACE_QUERY);
+        if (pQ != nullptr) {
+            g_queryHook.target = pQ;
+            g_queryHook.replace = (void*)hookSurfaceQuery;
+            if (install_hook(g_queryHook, "Surface::query")) {
+                g_orig_query = (fn_query)g_queryHook.trampoline;
+            }
         }
     }
 
