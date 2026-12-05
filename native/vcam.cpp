@@ -65,6 +65,39 @@ namespace {
 extern "C" __attribute__((section(".text.tramp"), used, aligned(4096), visibility("default")))
 const volatile unsigned char g_tramp_pool[4096] = {0};
 
+/**
+ * 判断 [addr, addr+len) 是否完整落在当前进程的「可读」映射里。
+ *
+ * 为什么需要：实测在 HAL 回调里读一个结构体的前 64 字节，
+ * 若该对象正好位于内存页末尾，越界部分会落到未映射区域而 SEGV_MAPERR，
+ * 由于那是相机数据唯一入口，一崩就是所有相机 App 闪退黑屏。
+ *
+ * 实现：遍历 /proc/self/maps，只要可读区间能连续覆盖整个范围即可。
+ */
+static bool range_is_readable(const void* addr, size_t len) {
+    if (addr == nullptr || len == 0) return false;
+    uintptr_t cur = (uintptr_t)addr;
+    const uintptr_t end = cur + len;
+
+    FILE* f = fopen("/proc/self/maps", "r");
+    if (f == nullptr) return false;
+
+    char line[512];
+    bool ok = false;
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long long s = 0, e = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%llx-%llx %7s", &s, &e, perms) != 3) continue;
+        if (strchr(perms, 'r') == nullptr) continue;   // 不可读则跳过
+        if (s <= cur && cur < e) {
+            cur = (uintptr_t)e;                        // 往后推进
+            if (cur >= end) { ok = true; break; }
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
 struct InlineHook {
     void* target = nullptr;
     void* trampoline = nullptr;
@@ -522,11 +555,17 @@ void hookHAL(void* states, const void* result) {
     char probe[PROP_VALUE_MAX] = {0};
     if (result != nullptr && __system_property_get("persist.vcam.halprobe", probe) > 0
         && probe[0] == '1' && n <= 20) {
+        // 先校验这 64 字节是否完整映射；不满足就退到只读 2 个字
+        size_t want = range_is_readable(result, 64) ? 16 : 2;
         const uint32_t* r = (const uint32_t*)result;
-        LOGI("HAL raw[0..15]: %08x %08x %08x %08x %08x %08x %08x %08x",
-             r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
-        LOGI("HAL raw[8..15]: %08x %08x %08x %08x %08x %08x %08x %08x",
-             r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
+        if (want == 16) {
+            LOGI("HAL 64B 已映射，raw[0..15]: %08x %08x %08x %08x %08x %08x %08x %08x",
+                 r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+            LOGI("HAL raw[8..15]: %08x %08x %08x %08x %08x %08x %08x %08x",
+                 r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
+        } else {
+            LOGI("HAL 仅前 8B 安全，raw[0..1]: %08x %08x", r[0], r[1]);
+        }
     }
 
     if (g_orig_hal) g_orig_hal(states, result);
