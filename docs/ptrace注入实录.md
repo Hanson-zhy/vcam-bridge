@@ -264,3 +264,73 @@ preview-format: yuv420sp
 不要看到「应用层预览格式是 yuv420sp」就以为 cameraserver 内部也是 NV21。
 实际到 Camera3 层已统一成 YUV_420_888(0x23)。
 判断依据要用 hook 日志里打印的真实 fmt。
+
+---
+
+## 八、关键修复：第三方 App 的预览流走 PreviewFrameSpacer
+
+### 现象
+
+只有**系统相机**的预览被替换成填充色，微信等第三方 App 的预览仍是真实画面。
+但日志显示我们一直在替换 2340x1080 的帧。
+
+### 根因（来自 `dumpsys media.camera` 的流列表）
+
+微信扫码时创建了**两路输出流**：
+
+```
+Stream[0]: Consumer = SurfaceTexture-0-12671-0     Dims 2340x1080  format 0x1000
+Stream[1]: Consumer = Camera2-CallbackConsumer     Dims 2340x1080  format 0x23
+```
+
+- `Stream[1]`(0x23) = **扫码分析流**，走 `Camera3OutputStream::queueBufferToConsumer`，我们替换了
+- `Stream[0]`(0x1000) = **屏幕预览流**，**不经过** `queueBufferToConsumer`
+
+`Stream[0]` 实际走的是 Android 14+ 新增的预览节流层：
+
+```
+Camera3OutputStream → PreviewFrameSpacer → Surface
+                            ↑ 之前没 hook 的一层
+```
+
+符号：
+```
+_ZN7android7camera318PreviewFrameSpacer18queuePreviewBufferElliP19ANativeWindowBufferi
+android::camera3::PreviewFrameSpacer::queuePreviewBuffer(long, long, int, ANativeWindowBuffer*, int)
+```
+
+### 修复
+
+新增第三个 hook，覆盖 `queuePreviewBuffer`。安装后微信扫码取景框立刻变成填充色。
+
+日志印证：
+```
+发现流: 2340x1080 fmt=0x23    ← 分析流
+发现流: 2340x1080 fmt=0x11    ← 预览流（新 hook 抓到的，NV21）
+```
+
+### 结论：需要 hook 三处
+
+| # | 函数 | 覆盖场景 |
+|---|---|---|
+| 1 | `Camera3OutputStream::queueBufferToConsumer` | 普通输出流（系统相机预览等） |
+| 2 | `Camera3SharedOutputStream::queueBufferToConsumer` | 共享输出流 |
+| 3 | `PreviewFrameSpacer::queuePreviewBuffer` | **第三方 App 的屏幕预览流** |
+
+只 hook 前两个会导致「分析流被替换、预览流照旧」的假象——
+排查时极容易误判为「钩子没生效」。
+
+### 排查方法论
+
+判断某路流到底走哪里，看 `dumpsys media.camera` 里的这部分：
+
+```
+Stream configuration:
+  Stream[N]: Output
+    Consumer name: <SurfaceTexture-0-xxx | Camera2-CallbackConsumer | ...>
+    Dims: W x H, format 0xNN
+```
+
+`Consumer name` 直接说明这路流的去处：
+- `SurfaceTexture-*` → 屏幕预览
+- `Camera2-CallbackConsumer` → 应用的回调/分析
