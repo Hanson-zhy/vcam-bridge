@@ -313,6 +313,12 @@ constexpr const char* SYM_GB_LOCK_YUV = "_ZN7android13GraphicBuffer9lockYCbCrEjP
 constexpr const char* SYM_GB_UNLOCK   = "_ZN7android13GraphicBuffer6unlockEv";
 // 普通 lock()：私有格式下 lockYCbCr 会失败，改用这个拿裸指针
 constexpr const char* SYM_GB_LOCK     = "_ZN7android13GraphicBuffer4lockEjPPvPiS3_";
+// 带 native_handle 的构造函数（不需要 std::string，可直接调用）
+constexpr const char* SYM_GB_CTOR_HANDLE =
+    "_ZN7android13GraphicBufferC1EjjijjjP13native_handleb";
+// AHardwareBuffer C API（libandroid）
+constexpr const char* SYM_AHB_ALLOC  = "AHardwareBuffer_allocate";
+constexpr const char* SYM_AHB_HANDLE = "AHardwareBuffer_getNativeHandle";
 
 // HAL_PIXEL_FORMAT_YCbCr_420_888 / NV21
 constexpr int FMT_YUV420_888    = 0x23;
@@ -340,6 +346,10 @@ typedef int   (*fn_gb_lock_yuv)(void*, uint32_t, android_ycbcr_t*);
 typedef int   (*fn_gb_unlock)(void*);
 typedef void  (*fn_gb_dtor)(void*);
 typedef int   (*fn_gb_lock)(void*, uint32_t, void**, int*, int*);
+typedef void  (*fn_gb_ctor_handle)(void*, uint32_t, uint32_t, int32_t, uint32_t,
+                                   uint32_t, uint32_t, void*, bool);
+typedef int   (*fn_ahb_alloc)(const void* desc, void** out);
+typedef const void* (*fn_ahb_handle)(const void* ahb);
 typedef void  (*fn_queue)(void*, void*, ANWB*, int, void*);
 typedef void  (*fn_preview)(void*, int64_t, int64_t, int, ANWB*, int);
 typedef void  (*fn_hal)(void* states, const void* result);
@@ -349,6 +359,9 @@ fn_gb_dtor     g_gb_dtor      = nullptr;
 fn_gb_lock_yuv g_gb_lock_yuv  = nullptr;
 fn_gb_unlock   g_gb_unlock    = nullptr;
 fn_gb_lock     g_gb_lock      = nullptr;
+fn_gb_ctor_handle g_gb_ctor_handle = nullptr;
+fn_ahb_alloc   g_ahb_alloc    = nullptr;
+fn_ahb_handle  g_ahb_handle   = nullptr;
 fn_preview     g_orig_preview = nullptr;
 fn_hal         g_orig_hal     = nullptr;
 
@@ -398,8 +411,65 @@ static bool should_log(const char* key) {
     return false;
 }
 
-void paint(ANWB* anwb, void* window) {
-    if (anwb == nullptr) return;
+/**
+ * 0x1000 私有格式两种 lock 都失败（CPU 完全拿不到指针，疑似 AFBC 压缩）。
+ * 那就换一块自己分配的普通 YUV 缓冲区顶上。
+ *
+ * 分配路径：AHardwareBuffer_allocate(C API) → getNativeHandle
+ *          → GraphicBuffer(w,h,fmt,usage,stride,layerCount,handle,false)
+ * 全程不碰 std::string，避免 libc++ ABI 问题。
+ */
+static ANWB* make_replacement_buffer(int w, int h) {
+    if (g_ahb_alloc == nullptr || g_ahb_handle == nullptr || g_gb_ctor_handle == nullptr) {
+        return nullptr;
+    }
+    struct AhbDesc {
+        uint32_t width, height, layers, format;
+        uint64_t usage;
+        uint32_t stride, rfu0;
+        uint64_t rfu1;
+    } desc = {};
+    desc.width  = (uint32_t)w;
+    desc.height = (uint32_t)h;
+    desc.layers = 1;
+    desc.format = FMT_YUV420_888;                 // 0x23，标准多平面 YUV
+    // CPU_READ_OFTEN(1<<2) | CPU_WRITE_OFTEN(1<<3) | GPU_SAMPLED(1<<8)
+    desc.usage  = (1ULL << 2) | (1ULL << 3) | (1ULL << 8);
+
+    void* ahb = nullptr;
+    if (g_ahb_alloc(&desc, &ahb) != 0 || ahb == nullptr) {
+        if (should_log("ahbfail")) LOGE("AHardwareBuffer_allocate 失败");
+        return nullptr;
+    }
+    const void* handle = g_ahb_handle(ahb);
+    if (handle == nullptr) return nullptr;
+
+    // GraphicBuffer 对象放在静态存储里（每尺寸一个）
+    struct Slot { int w, h; void* mem; ANWB* buf; };
+    static Slot slots[4] = {};
+    for (auto& sl : slots) {
+        if (sl.w == w && sl.h == h && sl.buf != nullptr) return sl.buf;
+    }
+    for (auto& sl : slots) {
+        if (sl.buf == nullptr) {
+            void* mem = mmap(nullptr, 2048, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (mem == MAP_FAILED) return nullptr;
+            memset(mem, 0, 2048);
+            g_gb_ctor_handle(mem, (uint32_t)w, (uint32_t)h, FMT_YUV420_888,
+                             (uint32_t)desc.usage, 0u, 1u, (void*)handle, false);
+            sl.w = w; sl.h = h; sl.mem = mem; sl.buf = (ANWB*)mem;
+            if (should_log("newbuf")) {
+                LOGI("已分配替代缓冲区 %dx%d fmt=0x%x ahb=%p gb=%p", w, h, FMT_YUV420_888, ahb, mem);
+            }
+            return sl.buf;
+        }
+    }
+    return nullptr;
+}
+
+ANWB* paint(ANWB* anwb, void* window) {
+    if (anwb == nullptr) return anwb;
     int w = anwb->width;
     int h = anwb->height;
     int fmt = anwb->format;
@@ -409,7 +479,7 @@ void paint(ANWB* anwb, void* window) {
         if (should_log("badfields")) {
             LOGE("buffer 字段不合理: w=%d h=%d stride=%d fmt=0x%x", w, h, anwb->stride, fmt);
         }
-        return;
+        return anwb;
     }
     if (fmt != FMT_YUV420_888 && fmt != FMT_NV21 &&
         fmt != FMT_IMPL_DEFINED && fmt != FMT_PRIVATE_1000 &&
@@ -417,7 +487,7 @@ void paint(ANWB* anwb, void* window) {
         if (should_log("skipfmt")) {
             LOGI("跳过不支持的格式: fmt=0x%x %dx%d stride=%d", fmt, w, h, anwb->stride);
         }
-        return;
+        return anwb;
     }
 
     // 识别每一路流：尺寸/格式/消费端窗口任一变化就打印，便于排查「替换了却看不到」
@@ -462,7 +532,7 @@ void paint(ANWB* anwb, void* window) {
     if (anwb->handle == nullptr) {
         static std::atomic<int> d3{0};
         if (d3.fetch_add(1) < 3) LOGE("handle 为空，跳过（fmt=0x%x %dx%d）", fmt, w, h);
-        return;
+        return anwb;
     }
 
     // 自己构造 GraphicBuffer 包装（HandleWrapMethod::WRAP_HANDLE = 0，不接管所有权）
@@ -510,11 +580,32 @@ void paint(ANWB* anwb, void* window) {
             if (logged.fetch_add(1) < 1) LOGI("已用普通 lock 替换首帧 fmt=0x%x", fmt);
             g_gb_unlock(gbStorage);
             g_gb_dtor(gbStorage);
-            return;
+            return anwb;
         }
-        if (should_log("lockboth")) LOGE("普通 lock 也失败 fmt=0x%x", fmt);
+        if (should_log("lockboth")) LOGE("普通 lock 也失败 fmt=0x%x，改用自己的缓冲区", fmt);
         g_gb_dtor(gbStorage);
-        return;
+        ANWB* repl = make_replacement_buffer(w, h);
+        if (repl != nullptr) {
+            // 填我们自己这块（普通 YUV，可锁）
+            void* vaddr = nullptr; int bpp = 0, bps = 0;
+            uint8_t gbmem[2048];
+            memset(gbmem, 0, sizeof(gbmem));
+            memcpy(gbmem, repl, 256);   // 复用已构造对象的头部
+            if (g_gb_lock != nullptr && g_gb_lock(repl, USAGE_SW_RW, &vaddr, &bpp, &bps) == 0 && vaddr) {
+                int stride = bps > 0 ? bps : w;
+                uint8_t* base = (uint8_t*)vaddr;
+                for (int r = 0; r < h; ++r) memset(base + (size_t)r * stride, 150, (size_t)w);
+                uint8_t* uv = base + (size_t)stride * h;
+                size_t uvLen = (size_t)stride * (h / 2);
+                for (size_t i = 0; i + 1 < uvLen; i += 2) { uv[i] = 21; uv[i+1] = 44; }
+                g_gb_unlock(repl);
+                if (should_log("replfill")) LOGI("替代缓冲区已填充 %dx%d stride=%d", w, h, stride);
+            } else if (should_log("repllock")) {
+                LOGE("替代缓冲区也锁不住 bpp=%d bps=%d", bpp, bps);
+            }
+            return repl;
+        }
+        return anwb;
     }
 
     {
@@ -594,6 +685,7 @@ void paint(ANWB* anwb, void* window) {
     } else if (seq % 60 == 0) {
         LOGI("已替换第 %llu 帧 %dx%d fmt=0x%x", (unsigned long long)seq, w, h, fmt);
     }
+    return anwb;
 }
 
 // ---------------------------------------------------------------- hook 体
@@ -601,22 +693,24 @@ void hookOut(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     static std::atomic<uint64_t> calls{0};
     uint64_t n = calls.fetch_add(1);
     if (n < 3) LOGI("hookOut 被调用第 %llu 次 anwb=%p", (unsigned long long)n + 1, anwb);
+    ANWB* use = anwb;
     if (enabled() && !g_inHook.exchange(true)) {
-        paint(anwb, window);
+        use = paint(anwb, window);
         g_inHook.store(false);
     }
-    if (g_orig_out) g_orig_out(thiz, window, anwb, fenceFd, vec);
+    if (g_orig_out) g_orig_out(thiz, window, use, fenceFd, vec);
 }
 
 void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     static std::atomic<uint64_t> calls{0};
     uint64_t n = calls.fetch_add(1);
     if (n < 3) LOGI("hookShared 被调用第 %llu 次 anwb=%p", (unsigned long long)n + 1, anwb);
+    ANWB* use = anwb;
     if (enabled() && !g_inHook.exchange(true)) {
-        paint(anwb, window);
+        use = paint(anwb, window);
         g_inHook.store(false);
     }
-    if (g_orig_shared) g_orig_shared(thiz, window, anwb, fenceFd, vec);
+    if (g_orig_shared) g_orig_shared(thiz, window, use, fenceFd, vec);
 }
 
 void hookPreview(void* thiz, int64_t ts, int64_t frameNumber, int colorSpace,
@@ -624,11 +718,12 @@ void hookPreview(void* thiz, int64_t ts, int64_t frameNumber, int colorSpace,
     static std::atomic<uint64_t> calls{0};
     uint64_t n = calls.fetch_add(1);
     if (n < 3) LOGI("hookPreview 被调用第 %llu 次 anwb=%p", (unsigned long long)n + 1, anwb);
+    ANWB* use = anwb;
     if (enabled() && !g_inHook.exchange(true)) {
-        paint(anwb, thiz);
+        use = paint(anwb, thiz);
         g_inHook.store(false);
     }
-    if (g_orig_preview) g_orig_preview(thiz, ts, frameNumber, colorSpace, anwb, fenceFd);
+    if (g_orig_preview) g_orig_preview(thiz, ts, frameNumber, colorSpace, use, fenceFd);
 }
 
 // 【第 1 层】HAL 回调 —— 所有相机帧进入 cameraserver 的唯一入口。
@@ -778,6 +873,12 @@ __attribute__((constructor)) void vcamInit() {
     g_gb_lock_yuv = (fn_gb_lock_yuv)sym(hUi, SYM_GB_LOCK_YUV);
     g_gb_unlock   = (fn_gb_unlock)sym(hUi, SYM_GB_UNLOCK);
     g_gb_lock     = (fn_gb_lock)sym(hUi, SYM_GB_LOCK);
+    g_gb_ctor_handle = (fn_gb_ctor_handle)sym(hUi, SYM_GB_CTOR_HANDLE);
+    void* hAndroid = dlopen("libandroid.so", RTLD_NOW);
+    if (hAndroid != nullptr) {
+        g_ahb_alloc  = (fn_ahb_alloc)sym(hAndroid, SYM_AHB_ALLOC);
+        g_ahb_handle = (fn_ahb_handle)sym(hAndroid, SYM_AHB_HANDLE);
+    }
     if (!g_gb_ctor || !g_gb_dtor || !g_gb_lock_yuv || !g_gb_unlock) {
         LOGE("GraphicBuffer 相关符号缺失，无法替换");
         return;
