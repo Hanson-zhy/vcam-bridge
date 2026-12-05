@@ -430,6 +430,182 @@ static bool should_log(const char* key) {
  *          → GraphicBuffer(w,h,fmt,usage,stride,layerCount,handle,false)
  * 全程不碰 std::string，避免 libc++ ABI 问题。
  */
+// =====================================================================
+// GPU 侧写入实验（EGL）
+//
+// 动机：UFBC 缓冲区在 CPU 侧四种访问方式全部失败
+//   （lockYCbCr / lock / mmap=ENODEV / 伪装format=ENOSYS）。
+// 但 GPU 天生能访问 UFBC——它不需要 CPU 指针，直接把 buffer 绑成
+// EGLImage 渲染即可。这是不碰内核前提下唯一可能写入的方式。
+//
+// 已知风险：该 buffer 的 usage 是 0x20100 = HW_CAMERA_WRITE | HW_TEXTURE，
+// 没有 HW_RENDER 位。若驱动严格按 usage 校验，作为渲染目标会失败。
+// =====================================================================
+#define EGL_NATIVE_BUFFER_ANDROID 0x3140
+#define EGL_IMAGE_PRESERVED_KHR   0x30D2
+#define EGL_OPENGL_ES_API         0x30A0
+#define EGL_OPENGL_ES2_BIT        0x0004
+#define EGL_SURFACE_TYPE          0x3033
+#define EGL_PBUFFER_BIT           0x0001
+#define EGL_RENDERABLE_TYPE       0x3040
+#define EGL_NONE                  0x3038
+#define GL_RENDERBUFFER           0x8D41
+#define GL_FRAMEBUFFER            0x8D40
+#define GL_COLOR_ATTACHMENT0      0x8CE0
+#define GL_FRAMEBUFFER_COMPLETE   0x8CD5
+
+typedef void* EGLDisplay_t;
+typedef void* EGLContext_t;
+typedef void* EGLSurface_t;
+typedef void* EGLImage_t;
+typedef void* EGLConfig_t;
+
+struct EglApi {
+    bool ready = false;
+    EGLDisplay_t dpy = nullptr;
+    EGLContext_t ctx = nullptr;
+    EGLSurface_t surf = nullptr;
+
+    void* (*eglGetDisplay)(int) = nullptr;
+    int   (*eglInitialize)(EGLDisplay_t, int*, int*) = nullptr;
+    int   (*eglBindAPI)(unsigned) = nullptr;
+    int   (*eglChooseConfig)(EGLDisplay_t, const int*, EGLConfig_t*, int, int*) = nullptr;
+    EGLContext_t (*eglCreateContext)(EGLDisplay_t, EGLConfig_t, EGLContext_t, const int*) = nullptr;
+    EGLSurface_t (*eglCreatePbufferSurface)(EGLDisplay_t, EGLConfig_t, const int*) = nullptr;
+    int   (*eglMakeCurrent)(EGLDisplay_t, EGLSurface_t, EGLSurface_t, EGLContext_t) = nullptr;
+    int   (*eglGetError)() = nullptr;
+    void* (*eglGetProcAddress)(const char*) = nullptr;
+
+    EGLImage_t (*eglCreateImageKHR)(EGLDisplay_t, EGLContext_t, unsigned, void*, const int*) = nullptr;
+    int   (*eglDestroyImageKHR)(EGLDisplay_t, EGLImage_t) = nullptr;
+    void  (*glEGLImageTargetRenderbufferStorageOES)(unsigned, EGLImage_t) = nullptr;
+
+    void (*glGenRenderbuffers)(int, unsigned*) = nullptr;
+    void (*glBindRenderbuffer)(unsigned, unsigned) = nullptr;
+    void (*glGenFramebuffers)(int, unsigned*) = nullptr;
+    void (*glBindFramebuffer)(unsigned, unsigned) = nullptr;
+    void (*glFramebufferRenderbuffer)(unsigned, unsigned, unsigned, unsigned) = nullptr;
+    unsigned (*glCheckFramebufferStatus)(unsigned) = nullptr;
+    void (*glViewport)(int, int, int, int) = nullptr;
+    void (*glClearColor)(float, float, float, float) = nullptr;
+    void (*glClear)(unsigned) = nullptr;
+    void (*glFinish)() = nullptr;
+    unsigned (*glGetError)() = nullptr;
+};
+
+static EglApi g_egl;
+
+static bool egl_init() {
+    if (g_egl.ready) return true;
+    void* hEgl = dlopen("libEGL.so", RTLD_NOW);
+    void* hGl  = dlopen("libGLESv2.so", RTLD_NOW);
+    if (hEgl == nullptr || hGl == nullptr) {
+        LOGE("EGL: dlopen 失败 egl=%p gl=%p", hEgl, hGl);
+        return false;
+    }
+    auto L = [](void* h, const char* n) { return dlsym(h, n); };
+    g_egl.eglGetDisplay  = (decltype(g_egl.eglGetDisplay))L(hEgl, "eglGetDisplay");
+    g_egl.eglInitialize  = (decltype(g_egl.eglInitialize))L(hEgl, "eglInitialize");
+    g_egl.eglBindAPI     = (decltype(g_egl.eglBindAPI))L(hEgl, "eglBindAPI");
+    g_egl.eglChooseConfig= (decltype(g_egl.eglChooseConfig))L(hEgl, "eglChooseConfig");
+    g_egl.eglCreateContext=(decltype(g_egl.eglCreateContext))L(hEgl, "eglCreateContext");
+    g_egl.eglCreatePbufferSurface=(decltype(g_egl.eglCreatePbufferSurface))L(hEgl, "eglCreatePbufferSurface");
+    g_egl.eglMakeCurrent = (decltype(g_egl.eglMakeCurrent))L(hEgl, "eglMakeCurrent");
+    g_egl.eglGetError    = (decltype(g_egl.eglGetError))L(hEgl, "eglGetError");
+    g_egl.eglGetProcAddress=(decltype(g_egl.eglGetProcAddress))L(hEgl, "eglGetProcAddress");
+    g_egl.glGenRenderbuffers=(decltype(g_egl.glGenRenderbuffers))L(hGl, "glGenRenderbuffers");
+    g_egl.glBindRenderbuffer=(decltype(g_egl.glBindRenderbuffer))L(hGl, "glBindRenderbuffer");
+    g_egl.glGenFramebuffers =(decltype(g_egl.glGenFramebuffers))L(hGl, "glGenFramebuffers");
+    g_egl.glBindFramebuffer =(decltype(g_egl.glBindFramebuffer))L(hGl, "glBindFramebuffer");
+    g_egl.glFramebufferRenderbuffer=(decltype(g_egl.glFramebufferRenderbuffer))L(hGl, "glFramebufferRenderbuffer");
+    g_egl.glCheckFramebufferStatus=(decltype(g_egl.glCheckFramebufferStatus))L(hGl, "glCheckFramebufferStatus");
+    g_egl.glViewport      = (decltype(g_egl.glViewport))L(hGl, "glViewport");
+    g_egl.glClearColor    = (decltype(g_egl.glClearColor))L(hGl, "glClearColor");
+    g_egl.glClear         = (decltype(g_egl.glClear))L(hGl, "glClear");
+    g_egl.glFinish        = (decltype(g_egl.glFinish))L(hGl, "glFinish");
+    g_egl.glGetError      = (decltype(g_egl.glGetError))L(hGl, "glGetError");
+    if (g_egl.eglGetProcAddress != nullptr) {
+        g_egl.eglCreateImageKHR =
+            (decltype(g_egl.eglCreateImageKHR))g_egl.eglGetProcAddress("eglCreateImageKHR");
+        g_egl.eglDestroyImageKHR =
+            (decltype(g_egl.eglDestroyImageKHR))g_egl.eglGetProcAddress("eglDestroyImageKHR");
+        g_egl.glEGLImageTargetRenderbufferStorageOES =
+            (decltype(g_egl.glEGLImageTargetRenderbufferStorageOES))
+            g_egl.eglGetProcAddress("glEGLImageTargetRenderbufferStorageOES");
+    }
+    if (g_egl.eglGetDisplay == nullptr || g_egl.eglCreateImageKHR == nullptr ||
+        g_egl.glEGLImageTargetRenderbufferStorageOES == nullptr) {
+        LOGE("EGL: 关键函数缺失");
+        return false;
+    }
+    g_egl.dpy = g_egl.eglGetDisplay(0 /*EGL_DEFAULT_DISPLAY*/);
+    if (g_egl.dpy == nullptr) { LOGE("EGL: eglGetDisplay 失败"); return false; }
+    int maj = 0, min = 0;
+    if (!g_egl.eglInitialize(g_egl.dpy, &maj, &min)) {
+        LOGE("EGL: eglInitialize 失败 err=0x%x", g_egl.eglGetError());
+        return false;
+    }
+    g_egl.eglBindAPI(EGL_OPENGL_ES_API);
+    const int cfgAttr[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+                            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
+    EGLConfig_t cfg = nullptr; int n = 0;
+    if (!g_egl.eglChooseConfig(g_egl.dpy, cfgAttr, &cfg, 1, &n) || n < 1) {
+        LOGE("EGL: eglChooseConfig 失败 err=0x%x", g_egl.eglGetError());
+        return false;
+    }
+    const int ctxAttr[] = { 0x3098 /*EGL_CONTEXT_CLIENT_VERSION*/, 2, EGL_NONE };
+    g_egl.ctx = g_egl.eglCreateContext(g_egl.dpy, cfg, nullptr, ctxAttr);
+    if (g_egl.ctx == nullptr) {
+        LOGE("EGL: eglCreateContext 失败 err=0x%x", g_egl.eglGetError());
+        return false;
+    }
+    const int pbAttr[] = { 0x3057 /*EGL_WIDTH*/, 16, 0x3056 /*EGL_HEIGHT*/, 16, EGL_NONE };
+    g_egl.surf = g_egl.eglCreatePbufferSurface(g_egl.dpy, cfg, pbAttr);
+    if (!g_egl.eglMakeCurrent(g_egl.dpy, g_egl.surf, g_egl.surf, g_egl.ctx)) {
+        LOGE("EGL: eglMakeCurrent 失败 err=0x%x", g_egl.eglGetError());
+        return false;
+    }
+    g_egl.ready = true;
+    LOGI("EGL 初始化成功（%d.%d）", maj, min);
+    return true;
+}
+
+/** 用 GPU 把整块缓冲区清成绿色。返回 true 表示渲染命令已下发。 */
+static bool egl_render_into(ANWB* anwb) {
+    if (!egl_init()) return false;
+    const int imgAttr[] = { EGL_IMAGE_PRESERVED_KHR, 1, EGL_NONE };
+    EGLImage_t img = g_egl.eglCreateImageKHR(g_egl.dpy, nullptr /*EGL_NO_CONTEXT*/,
+                                             EGL_NATIVE_BUFFER_ANDROID, anwb, imgAttr);
+    if (img == nullptr) {
+        LOGE("EGL: eglCreateImageKHR 失败 err=0x%x", g_egl.eglGetError());
+        return false;
+    }
+    unsigned rb = 0;
+    g_egl.glGenRenderbuffers(1, &rb);
+    g_egl.glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    g_egl.glEGLImageTargetRenderbufferStorageOES(GL_RENDERBUFFER, img);
+    unsigned e1 = g_egl.glGetError();
+
+    unsigned fbo = 0;
+    g_egl.glGenFramebuffers(1, &fbo);
+    g_egl.glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    g_egl.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+    unsigned st = g_egl.glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (st != GL_FRAMEBUFFER_COMPLETE) {
+        LOGE("EGL: FBO 不完整 state=0x%x（glErr=0x%x）", st, e1);
+        g_egl.eglDestroyImageKHR(g_egl.dpy, img);
+        return false;
+    }
+    g_egl.glViewport(0, 0, (int)anwb->width, (int)anwb->height);
+    g_egl.glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    g_egl.glClear(0x4000 /*GL_COLOR_BUFFER_BIT*/);
+    g_egl.glFinish();
+    unsigned e2 = g_egl.glGetError();
+    g_egl.eglDestroyImageKHR(g_egl.dpy, img);
+    LOGI("EGL 渲染完成 %dx%d glErr(after)=0x%x", anwb->width, anwb->height, e2);
+    return true;
+}
+
 static ANWB* make_replacement_buffer(int w, int h) {
     if (g_gb_ctor_alloc == nullptr) return nullptr;
 
@@ -535,6 +711,15 @@ ANWB* paint(ANWB* anwb, void* window) {
                  (unsigned long long)(anwb->usage & mask),
                  (unsigned long long)flags,
                  noAfbc ? "线性(非AFBC)" : "可能是 AFBC 压缩");
+        }
+    }
+
+    // ---- GPU 侧写入实验：EGL 渲染进 UFBC 缓冲区 ----
+    if (fmt == FMT_PRIVATE_1000) {
+        static std::atomic<int> gpuTried{0};
+        if (gpuTried.fetch_add(1) < 1) {
+            bool ok = egl_render_into(anwb);
+            LOGI("GPU 实验: 结论 = %s", ok ? "EGL 渲染成功 ✅" : "EGL 渲染失败 ❌");
         }
     }
 
