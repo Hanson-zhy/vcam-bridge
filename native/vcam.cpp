@@ -372,6 +372,28 @@ bool enabled() {
 }
 
 /** 把一帧刷成固定灰度。Y=64，色度=128（中性灰）。 */
+/** 按秒节流：同一 key 每秒最多打印一次，避免计数器被提前耗尽。 */
+static bool should_log(const char* key) {
+    static const char* keys[8] = {0};
+    static int64_t times[8] = {0};
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now = (int64_t)ts.tv_sec;
+    for (int i = 0; i < 8; ++i) {
+        if (keys[i] == key) {
+            if (times[i] == now) return false;
+            times[i] = now;
+            return true;
+        }
+        if (keys[i] == nullptr) {
+            keys[i] = key;
+            times[i] = now;
+            return true;
+        }
+    }
+    return false;
+}
+
 void paint(ANWB* anwb, void* window) {
     if (anwb == nullptr) return;
     int w = anwb->width;
@@ -380,18 +402,17 @@ void paint(ANWB* anwb, void* window) {
 
     // 合理性检查：布局若对不上，这里会先挡下，避免写坏内存
     if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || anwb->stride <= 0) {
-        static std::atomic<int> warned{0};
-        if (warned++ < 3) {
-            LOGE("buffer 字段不合理，疑似结构偏移不符: w=%d h=%d stride=%d fmt=%d",
-                 w, h, anwb->stride, fmt);
+        if (should_log("badfields")) {
+            LOGE("buffer 字段不合理: w=%d h=%d stride=%d fmt=0x%x", w, h, anwb->stride, fmt);
         }
         return;
     }
     if (fmt != FMT_YUV420_888 && fmt != FMT_NV21 &&
         fmt != FMT_IMPL_DEFINED && fmt != FMT_PRIVATE_1000 &&
         fmt != FMT_YV12_FOURCC) {
-        static std::atomic<int> warned{0};
-        if (warned++ < 5) LOGI("跳过非 YUV 帧: fmt=0x%x %dx%d stride=%d", fmt, w, h, anwb->stride);
+        if (should_log("skipfmt")) {
+            LOGI("跳过不支持的格式: fmt=0x%x %dx%d stride=%d", fmt, w, h, anwb->stride);
+        }
         return;
     }
 
@@ -458,8 +479,7 @@ void paint(ANWB* anwb, void* window) {
     android_ycbcr_t yc;
     memset(&yc, 0, sizeof(yc));
     if (g_gb_lock_yuv(gbStorage, USAGE_SW_RW, &yc) != 0 || yc.y == nullptr) {
-        static std::atomic<int> warned{0};
-        if (warned++ < 3) LOGE("lockYCbCr 失败 fmt=0x%x", fmt);
+        if (should_log("lockfail")) LOGE("lockYCbCr 失败 fmt=0x%x %dx%d", fmt, w, h);
         g_gb_dtor(gbStorage);
         return;
     }
