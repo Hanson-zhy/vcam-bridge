@@ -334,3 +334,56 @@ Stream configuration:
 `Consumer name` 直接说明这路流的去处：
 - `SurfaceTexture-*` → 屏幕预览
 - `Camera2-CallbackConsumer` → 应用的回调/分析
+
+---
+
+## 九、第三方 App 预览：三条路径与私有格式问题（进行中）
+
+### 已解决
+
+| App | 预览流格式 | 状态 |
+|---|---|---|
+| 系统相机 | 0x23 YUV_420_888 | ✅ 填充正确显示 |
+| 微信 | 0x11 NV21（经 PreviewFrameSpacer） | ✅ 整屏填充色 |
+
+### 未解决
+
+| App | 预览流格式 | 现象 |
+|---|---|---|
+| QQ / B站 | 0x1000（厂商私有） | ⚠️ 变黑 |
+
+B站扫码的流结构（`dumpsys media.camera`）：
+
+```
+SurfaceView[...QRcodeCaptureActivity](BLAST Consumer)  4096x1864  format 0x1000  ← 预览
+Camera2-CallbackConsumer                               4096x1864  format 0x23    ← 扫码分析
+Camera2-JpegConsumer                                   4096x3072  format 0x21
+```
+
+我们的 hook 确实收到了 0x1000 的帧（日志有 `发现流: 4096x1864 fmt=0x1000`），
+但填充后屏幕显示为**黑色**，说明写入到达了 buffer 但布局理解错误。
+
+两种可能：
+1. **平铺(tiled)** —— 可按分块规则写，有解
+2. **压缩(UBWC/AFBC)** —— CPU 无法线性写，需要换方案（例如把整块 buffer 替换成自建的普通 NV21 buffer）
+
+### 诊断过程中的教训
+
+用「只打印前 N 次」的方式做诊断很危险：
+
+```cpp
+static std::atomic<int> n{0};
+if (n.fetch_add(1) < 3) LOGE(...);
+```
+
+实测中这 3 次额度被更早的调用（甚至上一个相机会话）消耗掉了，
+真正要排查的时刻一条日志都没有，导致误判「代码没执行到」。
+
+**正确做法**：按时间节流（每秒一次），或用 `__android_log_ratio_limit`，
+或干脆在日志里带上调用来源标识以便区分。
+
+### 下一步
+
+1. 用按时间节流的日志重新确认 0x1000 帧到底停在哪一步（handle 判空？lock 失败？）
+2. 若 handle 为空 → 说明该 buffer 类型的 ANativeWindowBuffer 布局不同，需换偏移
+3. 若能 lock 成功 → dump gralloc handle 的私有字段，判断平铺还是压缩
