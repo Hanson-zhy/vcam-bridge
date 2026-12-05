@@ -272,7 +272,7 @@ bool enabled() {
 }
 
 /** 把一帧刷成固定灰度。Y=64，色度=128（中性灰）。 */
-void paint(ANWB* anwb) {
+void paint(ANWB* anwb, void* window) {
     if (anwb == nullptr) return;
     int w = anwb->width;
     int h = anwb->height;
@@ -291,6 +291,18 @@ void paint(ANWB* anwb) {
         static std::atomic<int> warned{0};
         if (warned++ < 5) LOGI("跳过非 YUV 帧: fmt=0x%x %dx%d stride=%d", fmt, w, h, anwb->stride);
         return;
+    }
+
+    // 识别每一路流：尺寸/格式/消费端窗口任一变化就打印，便于排查「替换了却看不到」
+    {
+        uint64_t tuple = ((uint64_t)(uint32_t)w << 40) |
+                         ((uint64_t)(uint32_t)h << 20) |
+                         ((uint64_t)(uint32_t)fmt << 8) |
+                         ((uint64_t)(uintptr_t)window & 0xff);
+        static std::atomic<uint64_t> lastTuple{0};
+        if (lastTuple.exchange(tuple) != tuple) {
+            LOGI("发现流: %dx%d fmt=0x%x window=%p", w, h, fmt, window);
+        }
     }
 
     if (anwb->handle == nullptr) return;
@@ -358,7 +370,7 @@ void hookOut(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     uint64_t n = calls.fetch_add(1);
     if (n < 3) LOGI("hookOut 被调用第 %llu 次 anwb=%p", (unsigned long long)n + 1, anwb);
     if (enabled() && !g_inHook.exchange(true)) {
-        paint(anwb);
+        paint(anwb, window);
         g_inHook.store(false);
     }
     if (g_orig_out) g_orig_out(thiz, window, anwb, fenceFd, vec);
@@ -369,7 +381,7 @@ void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     uint64_t n = calls.fetch_add(1);
     if (n < 3) LOGI("hookShared 被调用第 %llu 次 anwb=%p", (unsigned long long)n + 1, anwb);
     if (enabled() && !g_inHook.exchange(true)) {
-        paint(anwb);
+        paint(anwb, window);
         g_inHook.store(false);
     }
     if (g_orig_shared) g_orig_shared(thiz, window, anwb, fenceFd, vec);
