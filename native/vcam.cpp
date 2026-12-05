@@ -736,9 +736,14 @@ void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     if (g_orig_shared) g_orig_shared(thiz, window, use, fenceFd, vec);
 }
 
+static bool noafbc_enabled() {
+    char v[PROP_VALUE_MAX] = {0};
+    return __system_property_get("persist.vcam.noafbc", v) > 0 && v[0] == '1';
+}
+
 int32_t hookUsageOut(void* thiz, uint64_t* usage) {
     int32_t r = g_orig_usage_out ? g_orig_usage_out(thiz, usage) : -1;
-    if (r == 0 && usage != nullptr) {
+    if (r == 0 && usage != nullptr && noafbc_enabled()) {
         *usage |= NO_AFBC_BIT;
         if (should_log("usageout")) LOGI("stream usage 已加 no-AFBC 位: 0x%llx", (unsigned long long)*usage);
     }
@@ -746,7 +751,7 @@ int32_t hookUsageOut(void* thiz, uint64_t* usage) {
 }
 int32_t hookUsageShared(void* thiz, uint64_t* usage) {
     int32_t r = g_orig_usage_shared ? g_orig_usage_shared(thiz, usage) : -1;
-    if (r == 0 && usage != nullptr) {
+    if (r == 0 && usage != nullptr && noafbc_enabled()) {
         *usage |= NO_AFBC_BIT;
         if (should_log("usageshared")) LOGI("shared stream usage 已加 no-AFBC 位: 0x%llx", (unsigned long long)*usage);
     }
