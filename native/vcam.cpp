@@ -347,6 +347,7 @@ typedef int   (*fn_gb_unlock)(void*);
 typedef void  (*fn_gb_dtor)(void*);
 typedef int   (*fn_gb_lock)(void*, uint32_t, void**, int*, int*);
 typedef void  (*fn_gb_ctor_alloc)(void*, uint32_t, uint32_t, int32_t, uint32_t, void*);
+typedef int32_t (*fn_get_usage)(void*, uint64_t*);
 typedef void  (*fn_queue)(void*, void*, ANWB*, int, void*);
 typedef void  (*fn_preview)(void*, int64_t, int64_t, int, ANWB*, int);
 typedef void  (*fn_hal)(void* states, const void* result);
@@ -357,6 +358,9 @@ fn_gb_lock_yuv g_gb_lock_yuv  = nullptr;
 fn_gb_unlock   g_gb_unlock    = nullptr;
 fn_gb_lock     g_gb_lock      = nullptr;
 fn_gb_ctor_alloc g_gb_ctor_alloc = nullptr;
+fn_get_usage   g_orig_usage_out    = nullptr;
+fn_get_usage   g_orig_usage_shared = nullptr;
+static InlineHook g_usageOutHook, g_usageSharedHook;
 fn_preview     g_orig_preview = nullptr;
 fn_hal         g_orig_hal     = nullptr;
 
@@ -694,6 +698,23 @@ void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     if (g_orig_shared) g_orig_shared(thiz, window, use, fenceFd, vec);
 }
 
+int32_t hookUsageOut(void* thiz, uint64_t* usage) {
+    int32_t r = g_orig_usage_out ? g_orig_usage_out(thiz, usage) : -1;
+    if (r == 0 && usage != nullptr) {
+        *usage |= NO_AFBC_BIT;
+        if (should_log("usageout")) LOGI("stream usage 已加 no-AFBC 位: 0x%llx", (unsigned long long)*usage);
+    }
+    return r;
+}
+int32_t hookUsageShared(void* thiz, uint64_t* usage) {
+    int32_t r = g_orig_usage_shared ? g_orig_usage_shared(thiz, usage) : -1;
+    if (r == 0 && usage != nullptr) {
+        *usage |= NO_AFBC_BIT;
+        if (should_log("usageshared")) LOGI("shared stream usage 已加 no-AFBC 位: 0x%llx", (unsigned long long)*usage);
+    }
+    return r;
+}
+
 void hookPreview(void* thiz, int64_t ts, int64_t frameNumber, int colorSpace,
                  ANWB* anwb, int fenceFd) {
     static std::atomic<uint64_t> calls{0};
@@ -898,6 +919,23 @@ __attribute__((constructor)) void vcamInit() {
         g_halHook.replace = (void*)hookHAL;
         if (install_hook(g_halHook, "HAL-processCaptureResult")) {
             g_orig_hal = (fn_hal)g_halHook.trampoline;
+        }
+    }
+
+    void* pUo = sym(hCam, SYM_GET_USAGE_OUT);
+    if (pUo != nullptr) {
+        g_usageOutHook.target = pUo;
+        g_usageOutHook.replace = (void*)hookUsageOut;
+        if (install_hook(g_usageOutHook, "getEndpointUsage(out)")) {
+            g_orig_usage_out = (fn_get_usage)g_usageOutHook.trampoline;
+        }
+    }
+    void* pUs = sym(hCam, SYM_GET_USAGE_SHARED);
+    if (pUs != nullptr) {
+        g_usageSharedHook.target = pUs;
+        g_usageSharedHook.replace = (void*)hookUsageShared;
+        if (install_hook(g_usageSharedHook, "getEndpointUsage(shared)")) {
+            g_orig_usage_shared = (fn_get_usage)g_usageSharedHook.trampoline;
         }
     }
 
