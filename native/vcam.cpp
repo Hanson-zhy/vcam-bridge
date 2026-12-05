@@ -1162,6 +1162,23 @@ void hookHAL(void* states, const void* result) {
         }
     }
 
+    // ---- 一次性诊断：打印解析出的结构体字段 ----
+    if (result != nullptr && n <= 5) {
+        bool ok = range_is_readable(result, sizeof(CallbackCaptureResult));
+        LOGI("回调诊断#%llu: result=%p 可读=%d", (unsigned long long)n, result, ok ? 1 : 0);
+        if (ok) {
+            const CallbackCaptureResult* r0 = (const CallbackCaptureResult*)result;
+            LOGI("回调诊断: frame=%u numOut=%u outBufs=%p partial=%u",
+                 r0->frameNumber, r0->numOutputBuffers, r0->outputBuffers, r0->partialResult);
+            if (r0->outputBuffers && range_is_readable(r0->outputBuffers, sizeof(CallbackStreamBuffer))) {
+                const CallbackStreamBuffer* sb0 = &r0->outputBuffers[0];
+                LOGI("回调诊断: sb0 stream=%p buffer=%p acqF=%d relF=%d st=%d looksHandle=%d",
+                     sb0->stream, sb0->buffer, sb0->acquireFence, sb0->releaseFence,
+                     sb0->status, looks_like_handle(sb0->buffer) ? 1 : 0);
+            }
+        }
+    }
+
     // ---- 回调层写像素：遍历本帧的所有输出缓冲区 ----
     if (enabled() && result != nullptr && range_is_readable(result, sizeof(CallbackCaptureResult))) {
         const CallbackCaptureResult* r = (const CallbackCaptureResult*)result;
