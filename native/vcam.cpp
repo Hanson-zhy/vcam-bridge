@@ -76,6 +76,7 @@ struct InlineHook {
 static InlineHook g_outHook;
 static InlineHook g_sharedHook;
 static InlineHook g_previewHook;
+static InlineHook g_halHook;
 
 /** 把地址所在页改成「可读可写、不可执行」——严格 W^X，写完再改回可执行。 */
 static bool make_writable(void* addr, size_t len) {
@@ -220,6 +221,13 @@ struct android_ycbcr_t {
 // 预览节流层：Android 14+ 新增，夹在输出流与 Surface 之间。
 // 实测微信等第三方 App 的「屏幕预览流」走这里（format 0x1000），
 // 不经过 queueBufferToConsumer，只 hook 后者会漏掉它们的预览。
+// 【第 1 层】HAL 回调的最终落点：所有相机帧进入 cameraserver 的唯一入口。
+// 参数是 C 结构体指针，布局稳定：
+//   camera_capture_result { frame_number, num_output_buffers, output_buffers*, ... }
+// 每个 output_buffer = { stream*, buffer_handle_t*, status, acquire_fence, release_fence }
+constexpr const char* SYM_HAL =
+    "_ZN7android7camera320processCaptureResultERNS0_19CaptureOutputStatesEPKNS0_21camera_capture_resultE";
+
 constexpr const char* SYM_PREVIEW =
     "_ZN7android7camera318PreviewFrameSpacer18queuePreviewBufferElliP19ANativeWindowBufferi";
 
@@ -265,12 +273,14 @@ typedef int   (*fn_gb_unlock)(void*);
 typedef void  (*fn_gb_dtor)(void*);
 typedef void  (*fn_queue)(void*, void*, ANWB*, int, void*);
 typedef void  (*fn_preview)(void*, int64_t, int64_t, int, ANWB*, int);
+typedef void  (*fn_hal)(void* states, const void* result);
 
 fn_gb_ctor     g_gb_ctor      = nullptr;
 fn_gb_dtor     g_gb_dtor      = nullptr;
 fn_gb_lock_yuv g_gb_lock_yuv  = nullptr;
 fn_gb_unlock   g_gb_unlock    = nullptr;
 fn_preview     g_orig_preview = nullptr;
+fn_hal         g_orig_hal     = nullptr;
 
 fn_queue g_orig_out    = nullptr;
 fn_queue g_orig_shared = nullptr;
@@ -487,6 +497,28 @@ void hookPreview(void* thiz, int64_t ts, int64_t frameNumber, int colorSpace,
     if (g_orig_preview) g_orig_preview(thiz, ts, frameNumber, colorSpace, anwb, fenceFd);
 }
 
+// 【第 1 层】HAL 回调。当前只做结构体探测，确认布局后再在此处填像素。
+void hookHAL(void* states, const void* result) {
+    static std::atomic<int> probes{0};
+    if (result != nullptr && probes.fetch_add(1) < 6) {
+        const uint32_t* r = (const uint32_t*)result;
+        LOGI("HAL result: states=%p ptr=%p", states, result);
+        LOGI("HAL words[0..7]: %08x %08x %08x %08x %08x %08x %08x %08x",
+             r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+        // 按推断布局：num_output_buffers 在 +4，output_buffers 指针在 +8
+        uint32_t num = r[1];
+        const uintptr_t bufs = *(const uintptr_t*)((const uint8_t*)result + 8);
+        LOGI("HAL 推断: frame=%u num_output_buffers=%u output_buffers=%p",
+             r[0], num, (void*)bufs);
+        if (num > 0 && num < 16 && bufs > 0x1000) {
+            const uint32_t* b0 = (const uint32_t*)bufs;
+            LOGI("HAL buffer[0] words[0..5]: %08x %08x %08x %08x %08x %08x",
+                 b0[0], b0[1], b0[2], b0[3], b0[4], b0[5]);
+        }
+    }
+    if (g_orig_hal) g_orig_hal(states, result);
+}
+
 // ---------------------------------------------------------------- 初始化
 void* sym(void* handle, const char* name) {
     void* p = handle ? dlsym(handle, name) : nullptr;
@@ -546,6 +578,15 @@ __attribute__((constructor)) void vcamInit() {
         g_previewHook.replace = (void*)hookPreview;
         if (install_hook(g_previewHook, "PreviewFrameSpacer")) {
             g_orig_preview = (fn_preview)g_previewHook.trampoline;
+        }
+    }
+
+    void* pHal = sym(hCam, SYM_HAL);
+    if (pHal) {
+        g_halHook.target = pHal;
+        g_halHook.replace = (void*)hookHAL;
+        if (install_hook(g_halHook, "HAL-processCaptureResult")) {
+            g_orig_hal = (fn_hal)g_halHook.trampoline;
         }
     }
 
