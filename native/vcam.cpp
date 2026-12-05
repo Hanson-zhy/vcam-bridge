@@ -322,6 +322,10 @@ constexpr int FMT_IMPL_DEFINED  = 0x22;
 //   Stream[0] Consumer=SurfaceTexture  Dims=2340x1080 format=0x1000
 // 只处理 0x23 会导致「分析流被替换、显示流照旧」的假象。
 constexpr int FMT_PRIVATE_1000  = 0x1000;
+// fourcc 形式声明的格式。0x32315659 = ASCII "YV12"。
+// 实测系统相机会开两路 YV12（1280x720 / 1280x960）专门送 AI 检测，
+// 不认这个格式就会导致「预览已替换、但检测框仍基于真实画面」。
+constexpr int FMT_YV12_FOURCC   = 0x32315659;
 
 // GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN
 constexpr uint32_t USAGE_SW_RW = 0x3 | 0x30;
@@ -384,7 +388,8 @@ void paint(ANWB* anwb, void* window) {
         return;
     }
     if (fmt != FMT_YUV420_888 && fmt != FMT_NV21 &&
-        fmt != FMT_IMPL_DEFINED && fmt != FMT_PRIVATE_1000) {
+        fmt != FMT_IMPL_DEFINED && fmt != FMT_PRIVATE_1000 &&
+        fmt != FMT_YV12_FOURCC) {
         static std::atomic<int> warned{0};
         if (warned++ < 5) LOGI("跳过非 YUV 帧: fmt=0x%x %dx%d stride=%d", fmt, w, h, anwb->stride);
         return;
