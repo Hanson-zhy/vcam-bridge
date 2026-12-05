@@ -34,7 +34,7 @@
 #define LOG(fmt, ...) fprintf(stdout, "[vcam_inject] " fmt "\n", ##__VA_ARGS__)
 #define ERR(fmt, ...) fprintf(stderr, "[vcam_inject][E] " fmt "\n", ##__VA_ARGS__)
 
-#define MAX_MAPS 4096
+#define MAX_MAPS 32768
 
 struct map_entry {
     uint64_t start;
