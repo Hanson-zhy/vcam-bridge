@@ -119,12 +119,15 @@ static int mem_write(pid_t pid, uint64_t addr, const void *buf, size_t len) {
 }
 
 /**
- * 在目标的可执行段里找一个 `brk #0`（0xd4200000，小端字节 00 00 20 d4）。
- * 它用来充当「dlopen 返回后的落点」：执行到它就触发 SIGTRAP，我们借此接管。
+ * 在目标的可执行段里找任意一条 BRK 指令，充当「dlopen 返回后的落点」：
+ * 执行到它就触发 SIGTRAP，我们借此接管并恢复现场。
+ *
+ * BRK #imm16 的编码是 0xD4200000 | (imm16 << 5)，掩码 0xFFE0001F。
+ * 注意：实测 bionic 用的是 BRK #1（0xD4200020），不是 #0，
+ * 所以必须按掩码匹配，不能硬找 00 00 20 d4。
  */
 static uint64_t find_brk_gadget(pid_t pid) {
     if (read_maps(pid) != 0) return 0;
-    const unsigned char pat[4] = {0x00, 0x00, 0x20, 0xd4};
     unsigned char buf[65536];
 
     for (int i = 0; i < g_map_count; i++) {
@@ -137,7 +140,10 @@ static uint64_t find_brk_gadget(pid_t pid) {
             size_t want = size - off < sizeof(buf) ? size - off : sizeof(buf);
             if (mem_read(pid, m->start + off, buf, want) != 0) break;
             for (size_t k = 0; k + 4 <= want; k += 4) {  // ARM64 指令 4 字节对齐
-                if (memcmp(buf + k, pat, 4) == 0) {
+                uint32_t w;
+                memcpy(&w, buf + k, 4);
+                if ((w & 0xFFE0001Fu) == 0xD4200000u) {
+                    LOG("命中 BRK，编码 0x%08x", w);
                     return m->start + off + k;
                 }
             }
@@ -263,7 +269,7 @@ int main(int argc, char **argv) {
         if (waitpid(pid, &status, 0) < 0) break;
         if (WIFSTOPPED(status)) {
             int sig = WSTOPSIG(status);
-            if (sig == SIGTRAP) {
+            if (sig == SIGTRAP || sig == SIGILL) {
                 // 确认 pc 落在 gadget 上
                 struct user_pt_regs now;
                 struct iovec iv2 = { &now, sizeof(now) };
