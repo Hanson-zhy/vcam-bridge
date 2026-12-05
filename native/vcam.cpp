@@ -314,11 +314,11 @@ constexpr const char* SYM_GB_UNLOCK   = "_ZN7android13GraphicBuffer6unlockEv";
 // 普通 lock()：私有格式下 lockYCbCr 会失败，改用这个拿裸指针
 constexpr const char* SYM_GB_LOCK     = "_ZN7android13GraphicBuffer4lockEjPPvPiS3_";
 // 带 native_handle 的构造函数（不需要 std::string，可直接调用）
-constexpr const char* SYM_GB_CTOR_HANDLE =
-    "_ZN7android13GraphicBufferC1EjjijjjP13native_handleb";
-// AHardwareBuffer C API（libandroid）
-constexpr const char* SYM_AHB_ALLOC  = "AHardwareBuffer_allocate";
-constexpr const char* SYM_AHB_HANDLE = "AHardwareBuffer_getNativeHandle";
+// 真正的分配构造函数：GraphicBuffer(w, h, fmt, usage, std::string)
+// 由它内部走 GraphicBufferAllocator，对象、虚表、引用计数回调都会被正确建立，
+// 从而能通过 CFI 校验（手工往裸内存里摆对象会被 __cfi_slowpath 拦下）。
+constexpr const char* SYM_GB_CTOR_ALLOC =
+    "_ZN7android13GraphicBufferC1EjjijNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE";
 
 // HAL_PIXEL_FORMAT_YCbCr_420_888 / NV21
 constexpr int FMT_YUV420_888    = 0x23;
@@ -346,10 +346,7 @@ typedef int   (*fn_gb_lock_yuv)(void*, uint32_t, android_ycbcr_t*);
 typedef int   (*fn_gb_unlock)(void*);
 typedef void  (*fn_gb_dtor)(void*);
 typedef int   (*fn_gb_lock)(void*, uint32_t, void**, int*, int*);
-typedef void  (*fn_gb_ctor_handle)(void*, uint32_t, uint32_t, int32_t, uint32_t,
-                                   uint32_t, uint32_t, void*, bool);
-typedef int   (*fn_ahb_alloc)(const void* desc, void** out);
-typedef const void* (*fn_ahb_handle)(const void* ahb);
+typedef void  (*fn_gb_ctor_alloc)(void*, uint32_t, uint32_t, int32_t, uint32_t, void*);
 typedef void  (*fn_queue)(void*, void*, ANWB*, int, void*);
 typedef void  (*fn_preview)(void*, int64_t, int64_t, int, ANWB*, int);
 typedef void  (*fn_hal)(void* states, const void* result);
@@ -359,9 +356,7 @@ fn_gb_dtor     g_gb_dtor      = nullptr;
 fn_gb_lock_yuv g_gb_lock_yuv  = nullptr;
 fn_gb_unlock   g_gb_unlock    = nullptr;
 fn_gb_lock     g_gb_lock      = nullptr;
-fn_gb_ctor_handle g_gb_ctor_handle = nullptr;
-fn_ahb_alloc   g_ahb_alloc    = nullptr;
-fn_ahb_handle  g_ahb_handle   = nullptr;
+fn_gb_ctor_alloc g_gb_ctor_alloc = nullptr;
 fn_preview     g_orig_preview = nullptr;
 fn_hal         g_orig_hal     = nullptr;
 
@@ -420,50 +415,39 @@ static bool should_log(const char* key) {
  * 全程不碰 std::string，避免 libc++ ABI 问题。
  */
 static ANWB* make_replacement_buffer(int w, int h) {
-    if (g_ahb_alloc == nullptr || g_ahb_handle == nullptr || g_gb_ctor_handle == nullptr) {
-        return nullptr;
-    }
-    struct AhbDesc {
-        uint32_t width, height, layers, format;
-        uint64_t usage;
-        uint32_t stride, rfu0;
-        uint64_t rfu1;
-    } desc = {};
-    desc.width  = (uint32_t)w;
-    desc.height = (uint32_t)h;
-    desc.layers = 1;
-    desc.format = FMT_YUV420_888;                 // 0x23，标准多平面 YUV
-    // CPU_READ_OFTEN(1<<2) | CPU_WRITE_OFTEN(1<<3) | GPU_SAMPLED(1<<8)
-    desc.usage  = (1ULL << 2) | (1ULL << 3) | (1ULL << 8);
+    if (g_gb_ctor_alloc == nullptr) return nullptr;
 
-    void* ahb = nullptr;
-    if (g_ahb_alloc(&desc, &ahb) != 0 || ahb == nullptr) {
-        if (should_log("ahbfail")) LOGE("AHardwareBuffer_allocate 失败");
-        return nullptr;
-    }
-    const void* handle = g_ahb_handle(ahb);
-    if (handle == nullptr) return nullptr;
-
-    // GraphicBuffer 对象放在静态存储里（每尺寸一个）
     struct Slot { int w, h; void* mem; ANWB* buf; };
     static Slot slots[4] = {};
     for (auto& sl : slots) {
         if (sl.w == w && sl.h == h && sl.buf != nullptr) return sl.buf;
     }
+
+    // 构造一个 libc++ 短字符串（≤22 字符：内容 + 长度存在 [23]，高位为短串标志）
+    struct LibcppStr { uint8_t b[24]; };
+    LibcppStr name;
+    memset(&name, 0, sizeof(name));
+    const char* txt = "vcam";
+    size_t n = 4;
+    memcpy(name.b, txt, n);
+    name.b[23] = (uint8_t)(n | 0x80);
+
     for (auto& sl : slots) {
-        if (sl.buf == nullptr) {
-            void* mem = mmap(nullptr, 2048, PROT_READ | PROT_WRITE,
-                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            if (mem == MAP_FAILED) return nullptr;
-            memset(mem, 0, 2048);
-            g_gb_ctor_handle(mem, (uint32_t)w, (uint32_t)h, FMT_YUV420_888,
-                             (uint32_t)desc.usage, 0u, 1u, (void*)handle, false);
-            sl.w = w; sl.h = h; sl.mem = mem; sl.buf = (ANWB*)mem;
-            if (should_log("newbuf")) {
-                LOGI("已分配替代缓冲区 %dx%d fmt=0x%x ahb=%p gb=%p", w, h, FMT_YUV420_888, ahb, mem);
-            }
-            return sl.buf;
+        if (sl.buf != nullptr) continue;
+        void* mem = mmap(nullptr, 2048, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem == MAP_FAILED) return nullptr;
+        memset(mem, 0, 2048);
+
+        // 真正走分配器；usage 含 CPU 读写与 GPU 采样
+        const uint32_t usage = (1u << 2) | (1u << 3) | (1u << 8);
+        g_gb_ctor_alloc(mem, (uint32_t)w, (uint32_t)h, FMT_YUV420_888, usage, &name);
+
+        sl.w = w; sl.h = h; sl.mem = mem; sl.buf = (ANWB*)mem;
+        if (should_log("newbuf")) {
+            LOGI("已用真正构造函数分配 %dx%d gb=%p", w, h, mem);
         }
+        return sl.buf;
     }
     return nullptr;
 }
@@ -588,9 +572,6 @@ ANWB* paint(ANWB* anwb, void* window) {
         if (repl != nullptr) {
             // 填我们自己这块（普通 YUV，可锁）
             void* vaddr = nullptr; int bpp = 0, bps = 0;
-            uint8_t gbmem[2048];
-            memset(gbmem, 0, sizeof(gbmem));
-            memcpy(gbmem, repl, 256);   // 复用已构造对象的头部
             if (g_gb_lock != nullptr && g_gb_lock(repl, USAGE_SW_RW, &vaddr, &bpp, &bps) == 0 && vaddr) {
                 int stride = bps > 0 ? bps : w;
                 uint8_t* base = (uint8_t*)vaddr;
@@ -873,12 +854,7 @@ __attribute__((constructor)) void vcamInit() {
     g_gb_lock_yuv = (fn_gb_lock_yuv)sym(hUi, SYM_GB_LOCK_YUV);
     g_gb_unlock   = (fn_gb_unlock)sym(hUi, SYM_GB_UNLOCK);
     g_gb_lock     = (fn_gb_lock)sym(hUi, SYM_GB_LOCK);
-    g_gb_ctor_handle = (fn_gb_ctor_handle)sym(hUi, SYM_GB_CTOR_HANDLE);
-    void* hAndroid = dlopen("libandroid.so", RTLD_NOW);
-    if (hAndroid != nullptr) {
-        g_ahb_alloc  = (fn_ahb_alloc)sym(hAndroid, SYM_AHB_ALLOC);
-        g_ahb_handle = (fn_ahb_handle)sym(hAndroid, SYM_AHB_HANDLE);
-    }
+    g_gb_ctor_alloc = (fn_gb_ctor_alloc)sym(hUi, SYM_GB_CTOR_ALLOC);
     if (!g_gb_ctor || !g_gb_dtor || !g_gb_lock_yuv || !g_gb_unlock) {
         LOGE("GraphicBuffer 相关符号缺失，无法替换");
         return;
