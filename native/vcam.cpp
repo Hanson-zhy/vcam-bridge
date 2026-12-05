@@ -330,7 +330,24 @@ void paint(ANWB* anwb, void* window) {
         }
     }
 
-    if (anwb->handle == nullptr) return;
+    if (fmt == FMT_PRIVATE_1000) {
+        static std::atomic<int> d2{0};
+        if (d2.fetch_add(1) < 3) {
+            const uint32_t* raw = (const uint32_t*)anwb;
+            LOGI("0x1000 探针: handle=%p w=%d h=%d stride=%d fmt=0x%x",
+                 anwb->handle, anwb->width, anwb->height, anwb->stride, anwb->format);
+            LOGI("0x1000 raw[14..29]=%08x %08x %08x %08x %08x %08x %08x %08x",
+                 raw[14], raw[15], raw[16], raw[17], raw[18], raw[19], raw[20], raw[21]);
+            LOGI("0x1000 raw[22..29]=%08x %08x %08x %08x %08x %08x %08x %08x",
+                 raw[22], raw[23], raw[24], raw[25], raw[26], raw[27], raw[28], raw[29]);
+        }
+    }
+
+    if (anwb->handle == nullptr) {
+        static std::atomic<int> d3{0};
+        if (d3.fetch_add(1) < 3) LOGE("handle 为空，跳过（fmt=0x%x %dx%d）", fmt, w, h);
+        return;
+    }
 
     // 自己构造 GraphicBuffer 包装（HandleWrapMethod::WRAP_HANDLE = 0，不接管所有权）
     // 用 mmap 分配而不是静态数组：实测静态数组落在库的 rw 段末尾，
