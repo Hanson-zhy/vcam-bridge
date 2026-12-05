@@ -74,9 +74,13 @@ static InlineHook g_sharedHook;
 static bool make_writable(void* addr, size_t len) {
     uintptr_t page = reinterpret_cast<uintptr_t>(addr) & ~(uintptr_t)(getpagesize() - 1);
     size_t total = ((reinterpret_cast<uintptr_t>(addr) + len) - page);
-    int r = mprotect(reinterpret_cast<void*>(page), total, PROT_READ | PROT_WRITE);
+    // 直接一步到 RWX：实测「先 RW 写入、再 RX 还原」时，第二步会被
+    // Android 17 内核拒绝（EACCES，且无 SELinux 记录），
+    // 而保留执行位不摘掉的写入方式可以通过。
+    int r = mprotect(reinterpret_cast<void*>(page), total,
+                     PROT_READ | PROT_WRITE | PROT_EXEC);
     if (r != 0) {
-        LOGE("mprotect(RW) 失败 addr=%p errno=%d", addr, errno);
+        LOGE("mprotect(RWX) 失败 addr=%p errno=%d", addr, errno);
         return false;
     }
     return true;
@@ -143,9 +147,8 @@ static bool install_hook(InlineHook& h, const char* tag) {
     __builtin___clear_cache((char*)tgt, (char*)tgt + 16);
     __builtin___clear_cache((char*)t, (char*)t + 32);
 
-    // 目标代码页与 trampoline 池都改回「可执行、不可写」
-    make_executable(tgt, 16);
-    make_executable(t, 64);
+    // 注意：不再尝试把页面改回「只读可执行」——
+    // 实测那一步会被内核拒绝（EACCES），保持 RWX 是可用的折中。
 
     h.ok = true;
     LOGI("%s: 已安装 target=%p trampoline=%p replace=%p", tag, h.target, h.trampoline, h.replace);
