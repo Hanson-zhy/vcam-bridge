@@ -517,6 +517,15 @@ ANWB* paint(ANWB* anwb, void* window) {
             if (h != nullptr) {
                 LOGI("0x1000 handle: ver=%d numFds=%d numInts=%d",
                      h->version, h->numFds, h->numInts);
+                // 把 fd 之后的整数区打出来，用宽高(2340/1080)定位格式字段
+                int base = h->numFds;
+                int n = h->numInts < 24 ? h->numInts : 24;
+                for (int i = 0; i + 3 < n; i += 4) {
+                    LOGI("0x1000 ints[%d..%d]: %d %d %d %d",
+                         i, i + 3,
+                         h->data[base + i], h->data[base + i + 1],
+                         h->data[base + i + 2], h->data[base + i + 3]);
+                }
             }
             // no_afbc 标志位检查
             const uint64_t mask  = 0x1200000000000000ULL;
