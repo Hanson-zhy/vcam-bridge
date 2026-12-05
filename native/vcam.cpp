@@ -364,6 +364,26 @@ void paint(ANWB* anwb, void* window) {
         }
     }
 
+    // 私有格式 0x1000 的缓冲区布局不明，做一次性详细诊断
+    if (fmt == FMT_PRIVATE_1000) {
+        static std::atomic<int> dumped{0};
+        if (dumped.fetch_add(1) < 2) {
+            const native_handle_t* h = (const native_handle_t*)anwb->handle;
+            LOGI("0x1000 dump: handle=%p ver=%d numFds=%d numInts=%d",
+                 h, h ? h->version : -1, h ? h->numFds : -1, h ? h->numInts : -1);
+            if (h && h->numInts >= 8) {
+                LOGI("0x1000 ints[0..7]=%d %d %d %d %d %d %d %d",
+                     h->data[0], h->data[1], h->data[2], h->data[3],
+                     h->data[4], h->data[5], h->data[6], h->data[7]);
+            }
+            LOGI("0x1000 lock: y=%p cb=%p cr=%p ystride=%zu cstride=%zu chroma_step=%zu",
+                 yc.y, yc.cb, yc.cr, yc.ystride, yc.cstride, yc.chroma_step);
+            LOGI("0x1000 anwb: w=%d h=%d stride=%d fmt=0x%x usage=0x%llx",
+                 anwb->width, anwb->height, anwb->stride, anwb->format,
+                 (unsigned long long)anwb->usage);
+        }
+    }
+
     const uint64_t seq = g_frameSeq.fetch_add(1);
     const uint8_t yVal = 150;  // 鲜艳绿，肉眼一眼可辨（原来 64 灰度太接近实景）
 
