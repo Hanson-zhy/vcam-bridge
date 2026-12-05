@@ -75,6 +75,7 @@ struct InlineHook {
 
 static InlineHook g_outHook;
 static InlineHook g_sharedHook;
+static InlineHook g_previewHook;
 
 /** 把地址所在页改成「可读可写、不可执行」——严格 W^X，写完再改回可执行。 */
 static bool make_writable(void* addr, size_t len) {
@@ -208,6 +209,12 @@ struct android_ycbcr_t {
 // ---------------------------------------------------------------- 目标符号
 // android::camera3::Camera3OutputStream::queueBufferToConsumer(
 //     sp<ANativeWindow>&, ANativeWindowBuffer*, int, vector<uint64_t> const&)
+// 预览节流层：Android 14+ 新增，夹在输出流与 Surface 之间。
+// 实测微信等第三方 App 的「屏幕预览流」走这里（format 0x1000），
+// 不经过 queueBufferToConsumer，只 hook 后者会漏掉它们的预览。
+constexpr const char* SYM_PREVIEW =
+    "_ZN7android7camera318PreviewFrameSpacer18queuePreviewBufferElliP19ANativeWindowBufferi";
+
 constexpr const char* SYM_OUT =
     "_ZN7android7camera319Camera3OutputStream21queueBufferToConsumer"
     "ERNS_2spI13ANativeWindowEEP19ANativeWindowBufferi"
@@ -249,11 +256,13 @@ typedef int   (*fn_gb_lock_yuv)(void*, uint32_t, android_ycbcr_t*);
 typedef int   (*fn_gb_unlock)(void*);
 typedef void  (*fn_gb_dtor)(void*);
 typedef void  (*fn_queue)(void*, void*, ANWB*, int, void*);
+typedef void  (*fn_preview)(void*, int64_t, int64_t, int, ANWB*, int);
 
 fn_gb_ctor     g_gb_ctor      = nullptr;
 fn_gb_dtor     g_gb_dtor      = nullptr;
 fn_gb_lock_yuv g_gb_lock_yuv  = nullptr;
 fn_gb_unlock   g_gb_unlock    = nullptr;
+fn_preview     g_orig_preview = nullptr;
 
 fn_queue g_orig_out    = nullptr;
 fn_queue g_orig_shared = nullptr;
@@ -421,6 +430,18 @@ void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     if (g_orig_shared) g_orig_shared(thiz, window, anwb, fenceFd, vec);
 }
 
+void hookPreview(void* thiz, int64_t ts, int64_t frameNumber, int colorSpace,
+                 ANWB* anwb, int fenceFd) {
+    static std::atomic<uint64_t> calls{0};
+    uint64_t n = calls.fetch_add(1);
+    if (n < 3) LOGI("hookPreview 被调用第 %llu 次 anwb=%p", (unsigned long long)n + 1, anwb);
+    if (enabled() && !g_inHook.exchange(true)) {
+        paint(anwb, thiz);
+        g_inHook.store(false);
+    }
+    if (g_orig_preview) g_orig_preview(thiz, ts, frameNumber, colorSpace, anwb, fenceFd);
+}
+
 // ---------------------------------------------------------------- 初始化
 void* sym(void* handle, const char* name) {
     void* p = handle ? dlsym(handle, name) : nullptr;
@@ -474,7 +495,16 @@ __attribute__((constructor)) void vcamInit() {
         }
     }
 
-    LOGI("开关: %s", enabled() ? "已启用" : "未启用（创建 /data/local/tmp/vcam.enable 生效）");
+    void* pPreview = sym(hCam, SYM_PREVIEW);
+    if (pPreview) {
+        g_previewHook.target = pPreview;
+        g_previewHook.replace = (void*)hookPreview;
+        if (install_hook(g_previewHook, "PreviewFrameSpacer")) {
+            g_orig_preview = (fn_preview)g_previewHook.trampoline;
+        }
+    }
+
+    LOGI("开关: %s", enabled() ? "已启用" : "未启用");
 }
 
 }  // namespace
