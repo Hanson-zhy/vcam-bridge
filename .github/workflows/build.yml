@@ -6,13 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
-defaults:
-  run:
-    working-directory: android/test-app
-
 jobs:
-  build:
+  # ------------------------------------------------------------------ APK
+  apk:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android/test-app
 
     steps:
       - name: Checkout
@@ -27,28 +27,20 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # ubuntu-latest 镜像自带 Android SDK（ANDROID_HOME 已设置）。
-      # 不装 android-actions/setup-android：该 action 会去装已废弃的 'tools' 包而失败。
+      # ubuntu-latest 自带 Android SDK（ANDROID_HOME 已设置）。
+      # 不用 android-actions/setup-android：它会去装已废弃的 'tools' 包而失败。
       - name: Install SDK packages
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
           SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools" 2>&1 | tail -5
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools" 2>&1 | tail -3
 
       - name: Point Gradle at the SDK
         run: echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-      - name: Show SDK state
-        run: |
-          ls "$ANDROID_HOME/platforms" || true
-          ls "$ANDROID_HOME/build-tools" || true
-
       - name: Build debug
         run: ./gradlew assembleDebug --no-daemon --stacktrace
-
-      - name: Build release
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Collect APKs
         run: |
@@ -61,4 +53,63 @@ jobs:
         with:
           name: vcam-apk
           path: out/*.apk
+          if-no-files-found: error
+
+  # ---------------------------------------------- native module (KernelSU)
+  module:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install NDK
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --install "ndk;26.1.10909125" 2>&1 | tail -3
+          ls "$ANDROID_HOME/ndk"
+
+      - name: Configure CMake
+        run: |
+          cmake -B build-native -S native \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/26.1.10909125/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-34 \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build native
+        run: cmake --build build-native -j"$(nproc)" 2>&1 | tail -30
+
+      - name: Show artifacts
+        run: |
+          find build-native -name '*.so' -o -name 'cameraserver' -type f | xargs ls -la
+
+      - name: Assemble KernelSU module zip
+        run: |
+          set -e
+          M=module-stage
+          rm -rf "$M"
+          mkdir -p "$M/system/lib64" "$M/system/bin"
+
+          cp module/module.prop "$M/"
+          cp module/customize.sh "$M/"
+          cp module/post-fs-data.sh "$M/"
+          chmod 0755 "$M/customize.sh" "$M/post-fs-data.sh"
+
+          cp build-native/libvcam.so "$M/system/lib64/libvcam.so"
+          cp build-native/cameraserver "$M/system/bin/cameraserver"
+          chmod 0755 "$M/system/bin/cameraserver"
+          chmod 0644 "$M/system/lib64/libvcam.so"
+
+          cd "$M"
+          zip -r -9 "$GITHUB_WORKSPACE/out/vcam-module.zip" . -x '.*'
+          cd ..
+          ls -la out/
+
+      - name: Upload module
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcam-module
+          path: out/vcam-module.zip
           if-no-files-found: error

@@ -1,0 +1,6 @@
+id=vcam_bridge
+name=VCam Bridge
+version=v0.1.0-mock
+versionCode=1
+author=Hanson-zhy
+description=系统级虚拟摄像头（cameraservice 层帧替换）。当前为最小验证版：把相机画面刷成固定灰度以确认 hook 生效。
