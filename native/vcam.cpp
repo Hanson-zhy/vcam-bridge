@@ -331,6 +331,22 @@ void paint(ANWB* anwb, void* window) {
         return;
     }
 
+    {
+        static std::atomic<uintptr_t> seen[16];
+        static std::atomic<int> seenCount{0};
+        uintptr_t b = (uintptr_t)anwb;
+        bool found = false;
+        for (int i = 0; i < 16; ++i) {
+            if (seen[i].load() == b) { found = true; break; }
+            if (seen[i].load() == 0) { seen[i].store(b); seenCount.fetch_add(1); found = true; break; }
+        }
+        static std::atomic<bool> reported{false};
+        if (found && !reported.load() && seenCount.load() >= 2) {
+            reported.store(true);
+            LOGI("检测到多个 buffer（共 %d 个），说明队列中有多块在轮转", seenCount.load());
+        }
+    }
+
     const uint64_t seq = g_frameSeq.fetch_add(1);
     const uint8_t yVal = 64;   // 固定灰度，便于用指纹确认
 
@@ -350,6 +366,16 @@ void paint(ANWB* anwb, void* window) {
                 cbp[(size_t)r * yc.cstride + (size_t)c * yc.chroma_step] = 128;
                 crp[(size_t)r * yc.cstride + (size_t)c * yc.chroma_step] = 128;
             }
+        }
+    }
+
+    // 回读校验：确认写入确实落到这块 buffer 的 CPU 映射里
+    {
+        static std::atomic<int> checked{0};
+        if (checked.fetch_add(1) < 5) {
+            LOGI("写入校验: y[0]=%u y[1]=%u cb[0]=%u | buffer=%p",
+                 (unsigned)yp[0], (unsigned)yp[1],
+                 yc.cb ? (unsigned)((uint8_t*)yc.cb)[0] : 0u, anwb);
         }
     }
 
