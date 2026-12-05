@@ -206,8 +206,9 @@ std::atomic<bool>     g_inHook{false};
  */
 bool enabled() {
     char v[PROP_VALUE_MAX] = {0};
-    int n = __system_property_get("vcam.paint", v);
-    if (n > 0) return v[0] != '0';
+    // 新：持久属性；旧：临时属性，两者都认，便于命令行临时覆盖
+    if (__system_property_get("persist.vcam.enable", v) > 0) return v[0] != '0';
+    if (__system_property_get("vcam.enable", v) > 0) return v[0] != '0';
     return true;  // 默认开启
 }
 
@@ -311,16 +312,9 @@ void* sym(void* handle, const char* name) {
 __attribute__((constructor)) void vcamInit() {
     LOGI("libvcam 已加载 pid=%d", getpid());
 
-    // 安全闸：默认只加载、不 hook。
-    // 第一次实验只验证 LD_PRELOAD 能否生效（cameraserver 带 capabilities，
-    // exec 时可能置 AT_SECURE=1，导致动态链接器直接忽略 LD_PRELOAD）。
-    // 确认这条日志出现后，再 setprop vcam.hook 1 打开真正的替换。
-    char hk[PROP_VALUE_MAX] = {0};
-    if (__system_property_get("vcam.hook", hk) == 0 || hk[0] != '1') {
-        LOGI("vcam.hook 未开启，本次只做加载验证，不安装 hook");
-        return;
-    }
-
+    // 钩子始终安装：是否真正替换画面由 persist.vcam.enable 控制。
+    // 早期用过 vcam.hook 作为安装闸门，但非 persist 属性重启即失效，
+    // 导致开机时永远走「只加载不 hook」分支，实测踩过。
     void* hCam = dlopen("libcameraservice.so", RTLD_NOW);
     if (hCam == nullptr) {
         LOGE("dlopen libcameraservice 失败: %s", dlerror());
