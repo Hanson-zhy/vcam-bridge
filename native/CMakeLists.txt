@@ -31,3 +31,9 @@ target_compile_options(cameraserver_launcher PRIVATE -O2 -Wall)
 set_target_properties(cameraserver_launcher PROPERTIES
         OUTPUT_NAME "cameraserver"
         PREFIX "")
+
+# ---- ptrace 注入器 ------------------------------------------------------
+add_executable(vcam_inject inject/vcam_inject.c)
+target_compile_options(vcam_inject PRIVATE -O2 -Wall -Wno-unused-parameter)
+target_link_libraries(vcam_inject PRIVATE dl)
+set_target_properties(vcam_inject PROPERTIES PREFIX "")

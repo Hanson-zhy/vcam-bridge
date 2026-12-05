@@ -1,0 +1,34 @@
+#!/system/bin/sh
+# VCam Bridge —— 开机注入脚本（由 KernelSU/Magisk 在 late_start 阶段以 root 执行）
+#
+# 目标：把 libvcam.so 注入到 cameraserver 进程。
+# 不依赖 rc / 不替换系统二进制（那两条路已实测被 SELinux 与 init 时序堵死）。
+
+MODDIR=${0%/*}
+SO=/system/lib64/libvcam.so
+INJ=$MODDIR/bin/vcam_inject
+LOG=/data/adb/vcam_bridge.log
+
+log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG"; }
+
+log "=== vcam_bridge service.sh 启动 ==="
+
+[ -f "$SO" ] || { log "缺少 $SO，退出"; exit 1; }
+[ -x "$INJ" ] || { log "缺少注入器 $INJ，退出"; exit 1; }
+chmod 0755 "$INJ" 2>/dev/null
+
+# 看门狗：注入成功后若进程重启（pid 变化）则重新注入
+LAST_PID=""
+while true; do
+    PID=$(pidof cameraserver 2>/dev/null | tr -d '\r' | awk '{print $1}')
+    if [ -n "$PID" ] && [ "$PID" != "$LAST_PID" ]; then
+        log "发现 cameraserver pid=$PID，开始注入"
+        OUT=$("$INJ" "$PID" "$SO" 2>&1)
+        log "$OUT"
+        case "$OUT" in
+            *"注入完成"*) LAST_PID="$PID"; log "注入成功 pid=$PID" ;;
+            *) log "注入失败，5 秒后重试" ;;
+        esac
+    fi
+    sleep 5
+done &

@@ -90,12 +90,18 @@ jobs:
           set -e
           M=module-stage
           rm -rf "$M"
-          mkdir -p "$M/system/lib64" "$GITHUB_WORKSPACE/out"
+          mkdir -p "$M/system/lib64" "$M/bin" "$GITHUB_WORKSPACE/out"
 
           cp module/module.prop "$M/"
           cp module/customize.sh "$M/"
           cp module/post-fs-data.sh "$M/"
           cp module/sepolicy.rule "$M/"
+          cp module/service.sh "$M/"
+          chmod 0755 "$M/service.sh"
+
+          # ptrace 注入器放在模块私有目录
+          cp build-native/vcam_inject "$M/bin/vcam_inject"
+          chmod 0755 "$M/bin/vcam_inject"
           chmod 0755 "$M/customize.sh" "$M/post-fs-data.sh"
 
           # 只放 preload 库；不再替换 /system/bin/cameraserver
