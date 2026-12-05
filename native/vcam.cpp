@@ -497,25 +497,38 @@ void hookPreview(void* thiz, int64_t ts, int64_t frameNumber, int colorSpace,
     if (g_orig_preview) g_orig_preview(thiz, ts, frameNumber, colorSpace, anwb, fenceFd);
 }
 
-// 【第 1 层】HAL 回调。当前只做结构体探测，确认布局后再在此处填像素。
+// 【第 1 层】HAL 回调 —— 所有相机帧进入 cameraserver 的唯一入口。
+//
+// 安全原则（吃过的亏）：
+//   在这么底层的位置，结构体布局未确认前**绝不解除引用任何推断指针**。
+//   上一次正是猜错了 output_buffers 的偏移，解引用了垃圾地址，
+//   导致 cameraserver 段错误 → 全部相机 App 闪退、黑屏。
+//
+// 当前行为：
+//   默认只计数并原样转发（零风险）；
+//   仅当 persist.vcam.halprobe=1 时才打印 result 指向的原始内存字，
+//   且同样不做任何解引用。
 void hookHAL(void* states, const void* result) {
-    static std::atomic<int> probes{0};
-    if (result != nullptr && probes.fetch_add(1) < 6) {
-        const uint32_t* r = (const uint32_t*)result;
-        LOGI("HAL result: states=%p ptr=%p", states, result);
-        LOGI("HAL words[0..7]: %08x %08x %08x %08x %08x %08x %08x %08x",
-             r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
-        // 按推断布局：num_output_buffers 在 +4，output_buffers 指针在 +8
-        uint32_t num = r[1];
-        const uintptr_t bufs = *(const uintptr_t*)((const uint8_t*)result + 8);
-        LOGI("HAL 推断: frame=%u num_output_buffers=%u output_buffers=%p",
-             r[0], num, (void*)bufs);
-        if (num > 0 && num < 16 && bufs > 0x1000) {
-            const uint32_t* b0 = (const uint32_t*)bufs;
-            LOGI("HAL buffer[0] words[0..5]: %08x %08x %08x %08x %08x %08x",
-                 b0[0], b0[1], b0[2], b0[3], b0[4], b0[5]);
-        }
+    static std::atomic<uint64_t> calls{0};
+    uint64_t n = calls.fetch_add(1) + 1;
+
+    // 每 500 次报一次存活，确认这一层确实被调用到
+    if (n % 500 == 0) {
+        LOGI("HAL 回调计数: %llu（states=%p result=%p）",
+             (unsigned long long)n, states, result);
     }
+
+    // 原始字探测：只读 result 自身指向的内存，绝不跟随其中的任何指针
+    char probe[PROP_VALUE_MAX] = {0};
+    if (result != nullptr && __system_property_get("persist.vcam.halprobe", probe) > 0
+        && probe[0] == '1' && n <= 20) {
+        const uint32_t* r = (const uint32_t*)result;
+        LOGI("HAL raw[0..15]: %08x %08x %08x %08x %08x %08x %08x %08x",
+             r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+        LOGI("HAL raw[8..15]: %08x %08x %08x %08x %08x %08x %08x %08x",
+             r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
+    }
+
     if (g_orig_hal) g_orig_hal(states, result);
 }
 
