@@ -228,8 +228,15 @@ constexpr const char* SYM_GB_LOCK_YUV = "_ZN7android13GraphicBuffer9lockYCbCrEjP
 constexpr const char* SYM_GB_UNLOCK   = "_ZN7android13GraphicBuffer6unlockEv";
 
 // HAL_PIXEL_FORMAT_YCbCr_420_888 / NV21
-constexpr int FMT_YUV420_888 = 0x23;
-constexpr int FMT_NV21       = 0x11;
+constexpr int FMT_YUV420_888    = 0x23;
+constexpr int FMT_NV21          = 0x11;
+// HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED —— 由 gralloc 决定实际布局，
+// 相机预览常用它，MTK 上底层通常是 YUV 4:2:0。
+constexpr int FMT_IMPL_DEFINED  = 0x22;
+// 厂商私有格式。实测微信扫码的「屏幕预览流」用的就是它：
+//   Stream[0] Consumer=SurfaceTexture  Dims=2340x1080 format=0x1000
+// 只处理 0x23 会导致「分析流被替换、显示流照旧」的假象。
+constexpr int FMT_PRIVATE_1000  = 0x1000;
 
 // GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN
 constexpr uint32_t USAGE_SW_RW = 0x3 | 0x30;
@@ -287,7 +294,8 @@ void paint(ANWB* anwb, void* window) {
         }
         return;
     }
-    if (fmt != FMT_YUV420_888 && fmt != FMT_NV21) {
+    if (fmt != FMT_YUV420_888 && fmt != FMT_NV21 &&
+        fmt != FMT_IMPL_DEFINED && fmt != FMT_PRIVATE_1000) {
         static std::atomic<int> warned{0};
         if (warned++ < 5) LOGI("跳过非 YUV 帧: fmt=0x%x %dx%d stride=%d", fmt, w, h, anwb->stride);
         return;
