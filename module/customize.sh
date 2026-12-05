@@ -23,6 +23,9 @@ unzip -o "$ZIPFILE" 'service.sh' -d "$MODPATH" >&2
 
 chmod 0755 "$MODPATH/bin/vcam_inject"
 chmod 0644 "$MODPATH/system/lib64/libvcam.so"
+# HAL 进程只能加载 /vendor 下的库，额外放一份
+[ -f "$MODPATH/system/vendor/lib64/libvcam_hal.so" ] && \
+    chmod 0644 "$MODPATH/system/vendor/lib64/libvcam_hal.so"
 chmod 0755 "$MODPATH/service.sh" "$MODPATH/post-fs-data.sh"
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644

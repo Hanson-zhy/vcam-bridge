@@ -97,6 +97,12 @@ jobs:
           cp module/post-fs-data.sh "$M/"
           cp module/sepolicy.rule "$M/"
           cp module/service.sh "$M/"
+
+          # 厂商相机 HAL 进程（camerahalserver）的链接器命名空间只允许
+          # /odm 与 /vendor 下的库，所以额外在 /vendor/lib64 放一份副本。
+          mkdir -p "$M/system/vendor/lib64"
+          cp build-native/libvcam.so "$M/system/vendor/lib64/libvcam_hal.so"
+          chmod 0644 "$M/system/vendor/lib64/libvcam_hal.so"
           chmod 0755 "$M/service.sh"
 
           # ptrace 注入器放在模块私有目录
