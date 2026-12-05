@@ -1163,6 +1163,9 @@ void hookHAL(void* states, const void* result) {
     }
 
     // ---- 一次性诊断：打印解析出的结构体字段 ----
+    if (n <= 5) {
+        LOGI("回调入口#%llu: result=%p", (unsigned long long)n, result);
+    }
     if (result != nullptr && n <= 5) {
         bool ok = range_is_readable(result, sizeof(CallbackCaptureResult));
         LOGI("回调诊断#%llu: result=%p 可读=%d", (unsigned long long)n, result, ok ? 1 : 0);
