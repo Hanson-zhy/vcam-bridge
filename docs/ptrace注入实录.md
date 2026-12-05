@@ -614,3 +614,51 @@ res = native_window_set_usage(mConsumer.get(), mUsage);
 
 这与之前「全局改 `ro.vendor.afbc.enable=0` 导致相机完全不可用」的观察一致。
 AFBC 在这台机器上是相机链路的硬性要求，无法从 usage 层面绕过。
+
+---
+
+## 十四、dma-buf 直接 mmap：ENODEV，硬件层面不支持 CPU 访问
+
+第三种 CPU 访问方式：绕过 gralloc 的 lock，直接 mmap native_handle 里的 dma-buf fd。
+
+```c
+int fd = handle->data[0];
+void* m = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+```
+
+实测：
+
+```
+发现流: 2340x1080 fmt=0x1000
+lockYCbCr 失败 fmt=0x1000，尝试普通 lock
+普通 lock 也失败 fmt=0x1000
+mmap dma-buf 失败 fd=36 errno=19
+```
+
+**errno 19 = ENODEV。**
+
+注意这不是权限问题（权限问题会是 EACCES=13），而是**该 dma-buf 的导出方
+根本不提供 CPU 映射实现**——即这块内存从设计上就不支持 CPU 访问。
+
+### 三种 CPU 路径全部封死
+
+| 方式 | 结果 | 性质 |
+|---|---|---|
+| `GraphicBuffer::lockYCbCr` | 失败 | gralloc 策略拒绝 |
+| `GraphicBuffer::lock` | 失败 | 同上 |
+| 直接 `mmap` dma-buf fd | **ENODEV** | **硬件不支持 CPU 映射** |
+
+### 结论
+
+`0x1000` 是只有 ISP 与 GPU/显示控制器能访问的硬件格式缓冲区。
+任何 CPU 侧方案（写、锁、映射、替换）都不可能成功。
+
+要让画面可替换，只剩两条：
+1. **GPU 侧（EGL）** —— GPU 原生支持该格式，渲染即可写入
+2. **换设备/ROM** —— 走官方虚拟相机 API，不碰这一层
+
+### 顺带修复
+
+`getEndpointUsage` 的 no-AFBC 钩子会让相机会话在 4 秒内失败
+（CONNECT 后立即 DISCONNECT，全程无帧），已改为默认关闭，
+需 `persist.vcam.noafbc=1` 才启用。
