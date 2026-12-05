@@ -542,7 +542,7 @@ ANWB* paint(ANWB* anwb, void* window) {
     if (gbStorage == nullptr) {
         void* m = mmap(nullptr, 8192, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (m == MAP_FAILED) return;
+        if (m == MAP_FAILED) return anwb;
         memset(m, 0, 8192);
         gbStorage = (uint8_t*)m;
     }
