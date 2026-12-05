@@ -74,6 +74,35 @@ const volatile unsigned char g_tramp_pool[4096] = {0};
  *
  * 实现：遍历 /proc/self/maps，只要可读区间能连续覆盖整个范围即可。
  */
+/**
+ * 跟随「跳转桩」到函数真身。
+ *
+ * 实测 camera3::processCaptureResult 的符号地址 0x4f9138 并不是函数本体，
+ * 而是一张 8 字节一格的桩表：
+ *      0x4f9138  bti c ; b #0x377340
+ *      0x4f9140  bti c ; b #0x377250   ← 下一格的另一个函数
+ * 我们的 inline hook 会改写前 16 字节，等于同时改掉两个桩，
+ * 导致跳到第二格的调用者被"张冠李戴"到错误函数——这就是
+ * 代码跳进 /dev/ashmem/MessageQueue 不可执行区崩溃的原因。
+ *
+ * 这里连续跟随，直到遇到正常函数序言。
+ */
+static void* follow_thunk(void* p) {
+    for (int i = 0; i < 6; ++i) {
+        if (p == nullptr) return p;
+        const uint32_t* w = (const uint32_t*)p;
+        // bti c (0xd503245f) 紧跟 b imm26 (0x14......)
+        if (w[0] == 0xd503245fu && (w[1] & 0xFC000000u) == 0x14000000u) {
+            int32_t imm = (int32_t)(w[1] & 0x03FFFFFFu);
+            if (imm & 0x02000000) imm -= 0x04000000;   // 符号扩展
+            p = (char*)p + 8 + (int64_t)imm * 4;       // b 位于 p+4，目标 = p+4+imm*4
+            continue;
+        }
+        break;
+    }
+    return p;
+}
+
 static bool range_is_readable(const void* addr, size_t len) {
     if (addr == nullptr || len == 0) return false;
     uintptr_t cur = (uintptr_t)addr;
@@ -723,6 +752,11 @@ __attribute__((constructor)) void vcamInit() {
     }
 
     void* pHal = sym(hCam, SYM_HAL);
+    if (pHal != nullptr) {
+        void* real = follow_thunk(pHal);
+        if (real != pHal) LOGI("HAL 符号是跳转桩 %p，真身 %p", pHal, real);
+        pHal = real;
+    }
     if (pHal) {
         g_halHook.target = pHal;
         g_halHook.replace = (void*)hookHAL;
