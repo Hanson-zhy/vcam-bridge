@@ -373,16 +373,30 @@ void paint(ANWB* anwb, void* window) {
         }
     }
 
+    // 0x1000 私有格式诊断：按时间节流（每秒最多一次），
+    // 所有读取都在 ANativeWindowBuffer 结构体内部，不会越界。
     if (fmt == FMT_PRIVATE_1000) {
-        static std::atomic<int> d2{0};
-        if (d2.fetch_add(1) < 3) {
-            const uint32_t* raw = (const uint32_t*)anwb;
-            LOGI("0x1000 探针: handle=%p w=%d h=%d stride=%d fmt=0x%x",
-                 anwb->handle, anwb->width, anwb->height, anwb->stride, anwb->format);
-            LOGI("0x1000 raw[14..29]=%08x %08x %08x %08x %08x %08x %08x %08x",
-                 raw[14], raw[15], raw[16], raw[17], raw[18], raw[19], raw[20], raw[21]);
-            LOGI("0x1000 raw[22..29]=%08x %08x %08x %08x %08x %08x %08x %08x",
-                 raw[22], raw[23], raw[24], raw[25], raw[26], raw[27], raw[28], raw[29]);
+        static std::atomic<int64_t> lastLog{0};
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        int64_t now = (int64_t)ts.tv_sec;
+        if (lastLog.exchange(now) != now) {
+            const native_handle_local* h = (const native_handle_local*)anwb->handle;
+            LOGI("0x1000 诊断: %dx%d stride=%d fmt=0x%x usage=0x%llx handle=%p",
+                 w, h, anwb->stride, fmt,
+                 (unsigned long long)anwb->usage, anwb->handle);
+            if (h != nullptr) {
+                LOGI("0x1000 handle: ver=%d numFds=%d numInts=%d",
+                     h->version, h->numFds, h->numInts);
+            }
+            // no_afbc 标志位检查
+            const uint64_t mask  = 0x1200000000000000ULL;
+            const uint64_t flags = 0x0200000000000000ULL;
+            bool noAfbc = (anwb->usage & mask) == flags;
+            LOGI("0x1000 AFBC 判定: usage&mask=0x%llx 期望=0x%llx -> %s",
+                 (unsigned long long)(anwb->usage & mask),
+                 (unsigned long long)flags,
+                 noAfbc ? "线性(非AFBC)" : "可能是 AFBC 压缩");
         }
     }
 
