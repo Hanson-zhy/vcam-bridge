@@ -111,7 +111,7 @@ static bool range_is_readable(const void* addr, size_t len) {
     FILE* f = fopen("/proc/self/maps", "r");
     if (f == nullptr) return false;
 
-    char line[512];
+    char line[1024];
     bool ok = false;
     while (fgets(line, sizeof(line), f)) {
         unsigned long long s = 0, e = 0;
@@ -1170,7 +1170,10 @@ void hookHAL(void* states, const void* result) {
             const CallbackCaptureResult* r0 = (const CallbackCaptureResult*)result;
             LOGI("回调诊断: frame=%u numOut=%u outBufs=%p partial=%u",
                  r0->frameNumber, r0->numOutputBuffers, r0->outputBuffers, r0->partialResult);
-            if (r0->outputBuffers && range_is_readable(r0->outputBuffers, sizeof(CallbackStreamBuffer))) {
+            bool ok2 = r0->outputBuffers != nullptr &&
+                       range_is_readable(r0->outputBuffers, sizeof(CallbackStreamBuffer));
+            LOGI("回调诊断: outBufs可读=%d (需要 %zu 字节)", ok2 ? 1 : 0, sizeof(CallbackStreamBuffer));
+            if (ok2) {
                 const CallbackStreamBuffer* sb0 = &r0->outputBuffers[0];
                 LOGI("回调诊断: sb0 stream=%p buffer=%p acqF=%d relF=%d st=%d looksHandle=%d",
                      sb0->stream, sb0->buffer, sb0->acquireFence, sb0->releaseFence,
