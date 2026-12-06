@@ -266,11 +266,13 @@ constexpr const char* SYM_PREVIEW =
 
 constexpr const char* SYM_OUT =
     "_ZN7android7camera319Camera3OutputStream21queueBufferToConsumer"
-    "ERNS_2spI13ANativeWindowEEP19ANativeWindowBufferi";
+    "ERNS_2spI13ANativeWindowEEP19ANativeWindowBufferi"
+    "RKNSt3__16vectorImNS8_9allocatorImEEEE";
 
 constexpr const char* SYM_SHARED =
     "_ZN7android7camera325Camera3SharedOutputStream21queueBufferToConsumer"
-    "ERNS_2spI13ANativeWindowEEP19ANativeWindowBufferi";
+    "ERNS_2spI13ANativeWindowEEP19ANativeWindowBufferi"
+    "RKNSt3__16vectorImNS8_9allocatorImEEEE";
 
 // GraphicBuffer 包装 + 锁
 constexpr const char* SYM_GB_CTOR     = "_ZN7android13GraphicBufferC1EPK13native_handleNS0_16HandleWrapMethodEjjijmj";
