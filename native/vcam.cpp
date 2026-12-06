@@ -261,6 +261,10 @@ struct android_ycbcr_t {
 
 // 预览节流层（Android 14+ 新增），夹在输出流与 Surface 之间。
 // 第三方 App（微信等）的预览流走这里。
+// HAL 回调：所有相机帧进入 cameraserver 的唯一入口（主注入点）
+constexpr const char* SYM_HAL =
+    "_ZN7android7camera320processCaptureResultERNS0_19CaptureOutputStatesEPKNS0_21camera_capture_resultE";
+
 constexpr const char* SYM_PREVIEW =
     "_ZN7android7camera318PreviewFrameSpacer18queuePreviewBufferElliP19ANativeWindowBufferi";
 
@@ -306,16 +310,36 @@ fn_gb_dtor     g_gb_dtor     = nullptr;
 fn_gb_lock_yuv g_gb_lock_yuv = nullptr;
 fn_gb_unlock   g_gb_unlock   = nullptr;
 
+typedef void (*fn_hal)(void* states, const void* result);
+
+fn_hal     g_orig_hal     = nullptr;
 fn_queue   g_orig_out     = nullptr;
 fn_queue   g_orig_shared  = nullptr;
 fn_preview g_orig_preview = nullptr;
 
+static InlineHook g_halHook;
 static InlineHook g_outHook;
 static InlineHook g_sharedHook;
 static InlineHook g_previewHook;
 
 // 重入保护：本库在 paint() 里也会触发 Surface 操作，可能再次进入 hook
 std::atomic<bool> g_inHook{false};
+
+// 回调层最近一次成功写像素的时间（monotonic 纳秒）。
+// 流层据此判断是否降级：回调层健康时不重复劳动。
+std::atomic<int64_t> g_cbLastPaintNs{0};
+
+static int64_t now_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+/** 回调层是否健康：2 秒内写过像素。false 时流层接管。 */
+static bool cb_healthy() {
+    const int64_t t = g_cbLastPaintNs.load();
+    return t != 0 && (now_ns() - t) < 2000000000LL;
+}
 
 // =====================================================================
 // 运行期开关
@@ -592,13 +616,141 @@ ANWB* paint(ANWB* anwb, void* window) {
 }
 
 // =====================================================================
+// 回调层：HAL processCaptureResult
+//
+// 位置比流输出层更上游——所有相机帧进入 cameraserver 的唯一入口。
+// 与流层面对的是同一批缓冲区，两层可以并存：谁先写都行，内容一致。
+//
+// 这一层有两个特有的坑，都在下面处理掉：
+//   1. output_buffers 是 Top-Byte Ignore 标记指针，高字节 0xb4 是 tag
+//   2. camera_stream_buffer_t.buffer 是 buffer_handle_t*（二级间接）
+// =====================================================================
+struct CallbackStreamBuffer {
+    void*    stream;         // 0x00
+    void*    buffer;         // 0x08  buffer_handle_t*（需解一层引用）
+    int32_t  acquireFence;   // 0x10
+    int32_t  releaseFence;   // 0x14
+    int32_t  status;         // 0x18
+};
+
+struct CallbackCaptureResult {
+    uint32_t frameNumber;        // 0x00
+    uint32_t pad0;
+    const void* metadata;        // 0x08
+    uint32_t numOutputBuffers;   // 0x10
+    uint32_t pad1;
+    const CallbackStreamBuffer* outputBuffers;  // 0x18
+    const void* inputBuffer;     // 0x20
+    uint32_t partialResult;      // 0x28
+};
+
+/** 剥掉 arm64 TBI 高字节标签（0xb4 等）。 */
+static inline const void* untag_ptr(const void* p) {
+    return (const void*)((uintptr_t)p & 0x00FFFFFFFFFFFFFFULL);
+}
+
+typedef int (*fn_sync_wait)(int, int);
+static fn_sync_wait g_sync_wait = nullptr;
+
+/** 判断 p 是否像一个 native_handle（version == sizeof(native_handle_t) == 12）。 */
+static bool looks_like_handle(const void* p) {
+    if (p == nullptr || !range_is_readable(p, sizeof(native_handle_local))) return false;
+    const native_handle_local* h = (const native_handle_local*)p;
+    return h->version == (int)sizeof(native_handle_local) &&
+           h->numFds >= 0 && h->numFds <= 8 &&
+           h->numInts >= 0 && h->numInts <= 128;
+}
+
+/** 从 handle 私有数据里取尺寸/格式（MTK 布局：ints[1..3]，ints[4]=stride）。 */
+static bool handle_dims(const native_handle_local* h, int* w, int* hgt, int* fmt, int* stride) {
+    if (h == nullptr || h->numInts < 6) return false;
+    const int* ints = (const int*)(h->data + h->numFds);
+    *w = ints[1];
+    *hgt = ints[2];
+    *fmt = ints[3];
+    *stride = ints[4];
+    return *w > 0 && *w < 16384 && *hgt > 0 && *hgt < 16384 &&
+           *stride >= *w && *stride < 32768;
+}
+
+static void paint_one_buffer_at_callback(const void* handlePtr, const CallbackStreamBuffer& sb) {
+    // 等 HAL 写完（acquire fence），否则会读到半帧
+    if (sb.acquireFence >= 0 && g_sync_wait != nullptr) {
+        g_sync_wait(sb.acquireFence, 300);
+    }
+
+    const native_handle_local* h = (const native_handle_local*)handlePtr;
+    int w = 0, hgt = 0, fmt = 0, stride = 0;
+    if (!handle_dims(h, &w, &hgt, &fmt, &stride)) return;
+
+    if (fmt == FMT_PRIVATE_1000) return;    // 与流层一致：0x1000 绝不碰
+    if (fmt != FMT_YUV420_888 && fmt != FMT_NV21 && fmt != FMT_YV12_FOURCC) return;
+
+    // 借用 paint()：栈上构造临时 ANWB，不涉及对象布局
+    ANWB fake;
+    memset(&fake, 0, sizeof(fake));
+    fake.width  = w;
+    fake.height = hgt;
+    fake.stride = stride;
+    fake.format = fmt;
+    fake.handle = handlePtr;
+    fake.usage  = USAGE_SW_RW;
+
+    paint(&fake, nullptr);
+    g_cbLastPaintNs.store(now_ns());   // 标记回调层健康，流层据此让路
+
+    static std::atomic<uint32_t> cnt{0};
+    uint32_t n = cnt.fetch_add(1) + 1;
+    if (n == 1 || n % 120 == 0) {
+        LOGI("回调层已处理第 %u 帧 %dx%d fmt=0x%x", n, w, hgt, fmt);
+    }
+}
+
+void hookHAL(void* states, const void* result) {
+    {
+        static std::atomic<uint64_t> calls{0};
+        uint64_t n = calls.fetch_add(1) + 1;
+        if (n == 1) LOGI("HAL 回调首次调用 result=%p", result);
+        else if (n % 500 == 0) LOGI("HAL 回调计数: %llu", (unsigned long long)n);
+    }
+
+    if (enabled() && result != nullptr && !g_inHook.exchange(true)) {
+        const CallbackCaptureResult* r = (const CallbackCaptureResult*)untag_ptr(result);
+        if (r != nullptr && range_is_readable(r, sizeof(CallbackCaptureResult))) {
+            const uint32_t cnt = r->numOutputBuffers;
+            const CallbackStreamBuffer* bufs =
+                (const CallbackStreamBuffer*)untag_ptr(r->outputBuffers);
+            if (cnt > 0 && cnt <= 8 && bufs != nullptr &&
+                range_is_readable(bufs, (size_t)cnt * sizeof(CallbackStreamBuffer))) {
+                for (uint32_t i = 0; i < cnt; ++i) {
+                    // buffer 字段是 buffer_handle_t*，解一层引用再剥标签
+                    const void* slot = untag_ptr(bufs[i].buffer);
+                    const void* hk = slot;
+                    if (!looks_like_handle(hk) && hk != nullptr &&
+                        range_is_readable(hk, sizeof(void*))) {
+                        hk = untag_ptr(*(const void* const*)hk);
+                    }
+                    if (looks_like_handle(hk)) {
+                        paint_one_buffer_at_callback(hk, bufs[i]);
+                    }
+                }
+            }
+        }
+        g_inHook.store(false);
+    }
+
+    if (g_orig_hal) g_orig_hal(states, result);
+}
+
+// =====================================================================
 // 钩子函数
 //
 // 三个钩子都只替换像素内容，**永远返回原缓冲区对象**。
 // =====================================================================
 void hookOut(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     ANWB* use = anwb;
-    if (enabled() && !g_inHook.exchange(true)) {
+    // 回调层健康时由它写像素，这里让路；回调层失效则自动降级到这里
+    if (enabled() && !cb_healthy() && !g_inHook.exchange(true)) {
         use = paint(anwb, window);
         g_inHook.store(false);
     }
@@ -607,7 +759,8 @@ void hookOut(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
 
 void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     ANWB* use = anwb;
-    if (enabled() && !g_inHook.exchange(true)) {
+    // 回调层健康时由它写像素，这里让路；回调层失效则自动降级到这里
+    if (enabled() && !cb_healthy() && !g_inHook.exchange(true)) {
         use = paint(anwb, window);
         g_inHook.store(false);
     }
@@ -617,7 +770,7 @@ void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
 void hookPreview(void* thiz, int64_t ts, int64_t frameNumber, int colorSpace,
                  ANWB* anwb, int fenceFd) {
     ANWB* use = anwb;
-    if (enabled() && !g_inHook.exchange(true)) {
+    if (enabled() && !cb_healthy() && !g_inHook.exchange(true)) {
         use = paint(anwb, thiz);
         g_inHook.store(false);
     }
@@ -656,6 +809,23 @@ __attribute__((constructor)) void vcamInit() {
         return;
     }
 
+    // ---- 主注入点：HAL 回调 ----
+    // 该符号指向跳转桩表（bti c ; b <真身>），必须跟随到真身再挂钩
+    void* pHal = sym(hCam, SYM_HAL);
+    if (pHal != nullptr) {
+        void* real = follow_thunk(pHal);
+        if (real != pHal) LOGI("HAL 符号是跳转桩 %p，真身 %p", pHal, real);
+        g_halHook.target = real;
+        g_halHook.replace = (void*)hookHAL;
+        if (install_hook(g_halHook, "HAL-processCaptureResult")) {
+            g_orig_hal = (fn_hal)g_halHook.trampoline;
+        }
+    }
+    if (g_orig_hal == nullptr) {
+        LOGE("HAL 回调钩子未装上，将完全依赖流层");
+    }
+
+    // ---- 兜底：流输出层 ----
     void* pOut = sym(hCam, SYM_OUT);
     if (pOut) {
         g_outHook.target = pOut;
@@ -683,7 +853,14 @@ __attribute__((constructor)) void vcamInit() {
         }
     }
 
+    void* hSync = dlopen("libsync.so", RTLD_NOW);
+    if (hSync != nullptr) {
+        g_sync_wait = (fn_sync_wait)dlsym(hSync, "sync_wait");
+    }
+
     LOGI("开关: %s（共享帧 %s）", enabled() ? "已启用" : "未启用", FRAME_PATH);
+    LOGI("注入点: 回调层%s + 流层兜底（回调健康时流层让路）",
+         g_orig_hal != nullptr ? "已就绪" : "不可用");
 }
 
 }  // namespace
