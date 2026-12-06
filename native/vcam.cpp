@@ -413,28 +413,38 @@ struct Orient {
     bool mirror;
 };
 
-static Orient read_orient() {
-    static std::atomic<int> cachedRot{-1};
-    static std::atomic<int> cachedMir{-1};
+/**
+ * 按摄像头 ID 解析方向。
+ *
+ *   persist.vcam.rot.<id> = 0|90|180|270    例如 persist.vcam.rot.1 = 270
+ *   persist.vcam.mir.<id> = 0|1             例如 persist.vcam.mir.1 = 1
+ *
+ * 未配置的摄像头（包括后置）一律 0°/不镜像，不会被影响。
+ * camId 为空（流层路径，拿不到 ID）时同样返回 0。
+ */
+static Orient read_orient(const char* camId) {
     Orient o{0, false};
-    if (cachedRot.load() < 0) {
-        char b[PROP_VALUE_MAX] = {0};
-        int r = 0;
-        if (__system_property_get("persist.vcam.rotate", b) > 0) r = atoi(b);
-        if (r != 90 && r != 180 && r != 270) r = 0;
-        cachedRot.store(r);
-        int m = 0;
-        if (__system_property_get("persist.vcam.mirror", b) > 0) m = atoi(b);
-        cachedMir.store(m != 0 ? 1 : 0);
+    if (camId == nullptr || camId[0] == 0) return o;
+
+    char key[64];
+    char b[PROP_VALUE_MAX] = {0};
+
+    snprintf(key, sizeof(key), "persist.vcam.rot.%s", camId);
+    if (__system_property_get(key, b) > 0) {
+        int r = atoi(b);
+        if (r == 90 || r == 180 || r == 270 || r == 0) o.rotate = r;
     }
-    o.rotate = cachedRot.load();
-    o.mirror = cachedMir.load() != 0;
+    b[0] = 0;
+    snprintf(key, sizeof(key), "persist.vcam.mir.%s", camId);
+    if (__system_property_get(key, b) > 0) {
+        o.mirror = atoi(b) != 0;
+    }
     return o;
 }
 
 static bool blit_shared_frame(uint8_t* yp, size_t ystride,
                               uint8_t* cbp, uint8_t* crp, size_t cstride, size_t chroma_step,
-                              int dstW, int dstH) {
+                              int dstW, int dstH, const char* camId) {
     if (yp == nullptr || dstW <= 0 || dstH <= 0) return false;
 
     int fd = open(FRAME_PATH, O_RDONLY);
@@ -481,7 +491,7 @@ static bool blit_shared_frame(uint8_t* yp, size_t ystride,
         const uint8_t* sv = su + csz;
 
         // ---- 方向修正：旋转后源尺寸会交换 ----
-        const Orient orient = read_orient();
+        const Orient orient = read_orient(camId);
         const int rot = orient.rotate;
         const bool mir = orient.mirror;
         const int rw = (rot == 90 || rot == 270) ? (int)sh : (int)sw;   // 旋转后宽
@@ -596,7 +606,7 @@ static bool blit_shared_frame(uint8_t* yp, size_t ystride,
 // 唯一入口。任何拿不准的情况都原样返回 anwb —— 绝不返回自建对象，
 // 那是把相机管线搞坏的直接原因。
 // =====================================================================
-ANWB* paint(ANWB* anwb, void* window) {
+ANWB* paint(ANWB* anwb, void* window, const char* camId) {
     if (anwb == nullptr) return anwb;
     const int w = anwb->width;
     const int h = anwb->height;
@@ -665,7 +675,7 @@ ANWB* paint(ANWB* anwb, void* window) {
     uint8_t* yp = (uint8_t*)yc.y;
     const bool blitted = blit_shared_frame(yp, yc.ystride,
                                            (uint8_t*)yc.cb, (uint8_t*)yc.cr,
-                                           yc.cstride, yc.chroma_step, w, h);
+                                           yc.cstride, yc.chroma_step, w, h, camId);
     if (!blitted) {
         const uint8_t yVal = 150;   // 鲜艳绿：链路未通时的明显提示
         for (int r = 0; r < h; ++r) {
@@ -749,7 +759,8 @@ static bool handle_dims(const native_handle_local* h, int* w, int* hgt, int* fmt
            *stride >= *w && *stride < 32768;
 }
 
-static void paint_one_buffer_at_callback(const void* handlePtr, const CallbackStreamBuffer& sb) {
+static void paint_one_buffer_at_callback(const void* handlePtr, const CallbackStreamBuffer& sb,
+                                         const char* camId) {
     // 等 HAL 写完（acquire fence），否则会读到半帧
     if (sb.acquireFence >= 0 && g_sync_wait != nullptr) {
         g_sync_wait(sb.acquireFence, 300);
@@ -772,7 +783,7 @@ static void paint_one_buffer_at_callback(const void* handlePtr, const CallbackSt
     fake.handle = handlePtr;
     fake.usage  = USAGE_SW_RW;
 
-    paint(&fake, nullptr);
+    paint(&fake, nullptr, camId);
     g_cbLastPaintNs.store(now_ns());   // 标记回调层健康，流层据此让路
 
     static std::atomic<uint32_t> cnt{0};
@@ -782,12 +793,68 @@ static void paint_one_buffer_at_callback(const void* handlePtr, const CallbackSt
     }
 }
 
+/**
+ * 从 CaptureOutputStates 读出 cameraId。
+ *
+ * AOSP 定义（Camera3OutputUtils.h）：
+ *   struct CaptureOutputStates {
+ *       const std::string& cameraId;    // ← 第一个成员，是个引用（8 字节指针）
+ *       ...
+ *   };
+ *
+ * libc++ 的 std::string 有长短两种布局，靠 cap 的最低位区分：
+ *   长串：(data*, size, cap) 且 cap & 1 == 1
+ *   短串：(size<<1 存于首字节, 数据从 offset 1 开始)
+ * 这里对两种都做尝试，并校验可读性与字符合法性，任何一步不成立就返回空。
+ */
+static bool read_camera_id(const void* states, char* out, size_t outSz) {
+    if (states == nullptr || outSz < 2) return false;
+    if (!range_is_readable(states, sizeof(void*))) return false;
+
+    const void* strObj = *(const void* const*)states;   // 引用 → std::string 对象地址
+    if (strObj == nullptr || !range_is_readable(strObj, 24)) return false;
+
+    const uint8_t* q = (const uint8_t*)strObj;
+    const size_t cap = *(const size_t*)(q + 16);
+
+    if (cap & 1u) {
+        // 长串：offset 0 是数据指针，offset 8 是长度
+        const char* data = *(const char* const*)q;
+        const size_t len = *(const size_t*)(q + 8);
+        if (data == nullptr || len == 0 || len >= outSz) return false;
+        if (!range_is_readable(data, len)) return false;
+        memcpy(out, data, len);
+        out[len] = 0;
+        return true;
+    }
+
+    // 短串：首字节 = 长度 << 1，数据从 offset 1 开始
+    const size_t len = q[0] >> 1;
+    if (len == 0 || len >= outSz || len > 22) return false;
+    if (!range_is_readable(q + 1, len)) return false;
+    memcpy(out, q + 1, len);
+    out[len] = 0;
+    return true;
+}
+
 void hookHAL(void* states, const void* result) {
     {
         static std::atomic<uint64_t> calls{0};
         uint64_t n = calls.fetch_add(1) + 1;
         if (n == 1) LOGI("HAL 回调首次调用 result=%p", result);
         else if (n % 500 == 0) LOGI("HAL 回调计数: %llu", (unsigned long long)n);
+    }
+
+    // 摄像头 ID：决定这一路是否要旋转/镜像（未配置的摄像头保持原样）
+    static thread_local char camId[32] = {0};
+    {
+        char tmp[32] = {0};
+        if (read_camera_id(states, tmp, sizeof(tmp))) {
+            if (strcmp(camId, tmp) != 0) {
+                memcpy(camId, tmp, sizeof(camId));
+                LOGI("回调层: cameraId=%s（旋转/镜像按此 ID 配置）", camId);
+            }
+        }
     }
 
     if (enabled() && result != nullptr && !g_inHook.exchange(true)) {
@@ -807,7 +874,7 @@ void hookHAL(void* states, const void* result) {
                         hk = untag_ptr(*(const void* const*)hk);
                     }
                     if (looks_like_handle(hk)) {
-                        paint_one_buffer_at_callback(hk, bufs[i]);
+                        paint_one_buffer_at_callback(hk, bufs[i], camId);
                     }
                 }
             }
@@ -827,7 +894,7 @@ void hookOut(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     ANWB* use = anwb;
     // 回调层健康时由它写像素，这里让路；回调层失效则自动降级到这里
     if (enabled() && !cb_healthy() && !g_inHook.exchange(true)) {
-        use = paint(anwb, window);
+        use = paint(anwb, window, nullptr);
         g_inHook.store(false);
     }
     if (g_orig_out) g_orig_out(thiz, window, use, fenceFd, vec);
@@ -837,7 +904,7 @@ void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     ANWB* use = anwb;
     // 回调层健康时由它写像素，这里让路；回调层失效则自动降级到这里
     if (enabled() && !cb_healthy() && !g_inHook.exchange(true)) {
-        use = paint(anwb, window);
+        use = paint(anwb, window, nullptr);
         g_inHook.store(false);
     }
     if (g_orig_shared) g_orig_shared(thiz, window, use, fenceFd, vec);
@@ -847,7 +914,7 @@ void hookPreview(void* thiz, int64_t ts, int64_t frameNumber, int colorSpace,
                  ANWB* anwb, int fenceFd) {
     ANWB* use = anwb;
     if (enabled() && !cb_healthy() && !g_inHook.exchange(true)) {
-        use = paint(anwb, thiz);
+        use = paint(anwb, thiz, nullptr);
         g_inHook.store(false);
     }
     if (g_orig_preview) g_orig_preview(thiz, ts, frameNumber, colorSpace, use, fenceFd);
