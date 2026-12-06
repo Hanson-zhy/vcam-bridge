@@ -1385,11 +1385,23 @@ void hookHAL(void* states, const void* result) {
                     range_is_readable(hk, sizeof(void*))) {
                     hk = untag_ptr(*(const void* const*)hk);
                 }
+                if (n <= 3) {
+                    const native_handle_local* hh =
+                        looks_like_handle(hk) ? (const native_handle_local*)hk : nullptr;
+                    if (hh != nullptr) {
+                        LOGI("回调遍历#%llu: 解开得 handle ver=%d numFds=%d numInts=%d",
+                             (unsigned long long)n, hh->version, hh->numFds, hh->numInts);
+                    } else {
+                        LOGI("回调遍历#%llu: 仍不是 handle（%p），前 4 字=%08x %08x %08x %08x",
+                             (unsigned long long)n, hk,
+                             range_is_readable(hk, 16) ? ((const uint32_t*)hk)[0] : 0,
+                             range_is_readable(hk, 16) ? ((const uint32_t*)hk)[1] : 0,
+                             range_is_readable(hk, 16) ? ((const uint32_t*)hk)[2] : 0,
+                             range_is_readable(hk, 16) ? ((const uint32_t*)hk)[3] : 0);
+                    }
+                }
                 if (looks_like_handle(hk)) {
                     paint_one_buffer_at_callback(hk, sb);
-                } else if (should_log("cbno handle")) {
-                    LOGI("回调层: buffer 不是 handle（sb.buffer=%p 剥离后=%p）",
-                         sb.buffer, hk);
                 }
             }
         }
