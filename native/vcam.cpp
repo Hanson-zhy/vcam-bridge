@@ -1363,8 +1363,31 @@ void hookHAL(void* states, const void* result) {
                 unsigned long long ss = 0, ee = 0;
                 char pm[8] = {0};
                 int pr = range_probe(r0->outputBuffers, sizeof(CallbackStreamBuffer), &ss, &ee, pm);
-                LOGI("回调诊断: outBufs=%p 探测=%d(0无映射/1可读/2不可读/3maps打不开) 段=[%llx-%llx] perms=%s",
+                LOGI("回调诊断: outBufs=%p 探测=%d 段=[%llx-%llx] perms=%s",
                      r0->outputBuffers, pr, ss, ee, pm);
+                // maps 本身是否读全了：统计行数 + 覆盖的最高地址
+                {
+                    FILE* mf = fopen("/proc/self/maps", "r");
+                    if (mf == nullptr) {
+                        LOGE("回调诊断: /proc/self/maps 打不开（errno=%d）", errno);
+                    } else {
+                        char ln[1024];
+                        long lines = 0, parsed = 0;
+                        unsigned long long hi = 0, lo = ~0ULL;
+                        while (fgets(ln, sizeof(ln), mf)) {
+                            lines++;
+                            unsigned long long a = 0, b = 0;
+                            if (sscanf(ln, "%llx-%llx", &a, &b) == 2) {
+                                parsed++;
+                                if (b > hi) hi = b;
+                                if (a < lo) lo = a;
+                            }
+                        }
+                        fclose(mf);
+                        LOGI("回调诊断: maps 行数=%ld 可解析=%ld 覆盖=[%llx-%llx]",
+                             lines, parsed, lo, hi);
+                    }
+                }
             }
             if (ok2) {
                 const CallbackStreamBuffer* sb0 = &r0->outputBuffers[0];
