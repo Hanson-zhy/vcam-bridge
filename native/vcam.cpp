@@ -128,6 +128,33 @@ static bool range_is_readable(const void* addr, size_t len) {
     return ok;
 }
 
+/** 三态探测：0=maps 里没有该地址，1=找到且可读，2=找到但不可读，3=maps 打不开 */
+static int range_probe(const void* addr, size_t len, unsigned long long* segS = nullptr,
+                       unsigned long long* segE = nullptr, char* permOut = nullptr) {
+    if (addr == nullptr || len == 0) return 0;
+    uintptr_t cur = (uintptr_t)addr;
+    const uintptr_t end = cur + len;
+    FILE* f = fopen("/proc/self/maps", "r");
+    if (f == nullptr) return 3;
+    char line[1024];
+    int result = 0;
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long long s = 0, e = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%llx-%llx %7s", &s, &e, perms) != 3) continue;
+        if (s <= cur && cur < e) {
+            if (segS) *segS = s;
+            if (segE) *segE = e;
+            if (permOut) { memcpy(permOut, perms, 7); permOut[7] = 0; }
+            if (strchr(perms, 'r') == nullptr) { result = 2; break; }
+            cur = (uintptr_t)e;
+            if (cur >= end) { result = 1; break; }
+        }
+    }
+    fclose(f);
+    return result;
+}
+
 struct InlineHook {
     void* target = nullptr;
     void* trampoline = nullptr;
@@ -1333,14 +1360,11 @@ void hookHAL(void* states, const void* result) {
             LOGI("回调诊断: outBufs可读=%d (需要 %zu 字节 struct=%zu)",
                  ok2 ? 1 : 0, sizeof(CallbackStreamBuffer), sizeof(CallbackStreamBuffer));
             if (!ok2) {
-                // 字段偏移可能不对：把结构体原始 96 字节打出来，人工核对
-                const uint32_t* w = (const uint32_t*)result;
-                LOGI("回调诊断 raw[0..7] : %08x %08x %08x %08x  %08x %08x %08x %08x",
-                     w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-                LOGI("回调诊断 raw[8..15]: %08x %08x %08x %08x  %08x %08x %08x %08x",
-                     w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15]);
-                LOGI("回调诊断 raw[16..23]: %08x %08x %08x %08x  %08x %08x %08x %08x",
-                     w[16], w[17], w[18], w[19], w[20], w[21], w[22], w[23]);
+                unsigned long long ss = 0, ee = 0;
+                char pm[8] = {0};
+                int pr = range_probe(r0->outputBuffers, sizeof(CallbackStreamBuffer), &ss, &ee, pm);
+                LOGI("回调诊断: outBufs=%p 探测=%d(0无映射/1可读/2不可读/3maps打不开) 段=[%llx-%llx] perms=%s",
+                     r0->outputBuffers, pr, ss, ee, pm);
             }
             if (ok2) {
                 const CallbackStreamBuffer* sb0 = &r0->outputBuffers[0];
