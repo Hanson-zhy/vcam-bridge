@@ -13,6 +13,24 @@ log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG"; }
 
 log "=== vcam_bridge service.sh 启动 ==="
 
+# ---------------------------------------------------------------- 帧拉流器
+#
+# 独立进程拉 PC 画面 → 原子写入 /data/misc/cameraserver/vcam_frame.i420
+# → libvcam（在 cameraserver 里）mmap 读取。
+#
+# 为什么不塞进 libvcam：网络代码崩了会连带 cameraserver，所有 App 相机全黑。
+# 独立进程崩了最多画面不变。
+FEED=$MODDIR/bin/vcam_feed.js
+NODE=/data/adb/ksu/bin/node
+PC=$(getprop persist.vcam.pc)
+if [ -f "$FEED" ] && [ -x "$NODE" ] && [ -n "$PC" ]; then
+    pkill -f vcam_feed.js 2>/dev/null
+    nohup "$NODE" "$FEED" --pc "$PC" --fps 8 >> /data/adb/vcam_feed.log 2>&1 &
+    log "帧拉流器已启动（PC=$PC）"
+else
+    [ -n "$PC" ] || log "未设置 persist.vcam.pc，跳过帧拉流器"
+fi
+
 [ -f "$SO" ] || { log "缺少 $SO，退出"; exit 1; }
 [ -x "$INJ" ] || { log "缺少注入器 $INJ，退出"; exit 1; }
 chmod 0755 "$INJ" 2>/dev/null

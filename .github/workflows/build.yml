@@ -108,6 +108,10 @@ jobs:
           # ptrace 注入器放在模块私有目录
           cp build-native/vcam_inject "$M/bin/vcam_inject"
           chmod 0755 "$M/bin/vcam_inject"
+
+          # 帧拉流器（Node 脚本，由 service.sh 在后台启动）
+          cp module/bin/vcam_feed.js "$M/bin/vcam_feed.js"
+          chmod 0755 "$M/bin/vcam_feed.js"
           chmod 0755 "$M/customize.sh" "$M/post-fs-data.sh"
 
           # 只放 preload 库；不再替换 /system/bin/cameraserver
