@@ -1256,6 +1256,14 @@ struct CallbackCaptureResult {
     uint32_t partialResult;      // 0x28
 };
 
+// Android 的堆指针可能带 TBI（Top-Byte Ignore）标记：高字节是 tag，
+// 真实地址要剥掉。实测 output_buffers = 0xb4000078e1b56520，
+// 而 maps 最高只到 0x7ff141c000 —— 不剥就永远判定「不可读」。
+// 剥离后 0x78e1b56520 正好落在 [78e1a00000-78e1c00000] rw-p。
+static inline const void* untag_ptr(const void* p) {
+    return (const void*)((uintptr_t)p & 0x00FFFFFFFFFFFFFFULL);
+}
+
 typedef int (*fn_sync_wait)(int, int);
 static fn_sync_wait g_sync_wait = nullptr;
 
@@ -1344,88 +1352,30 @@ void hookHAL(void* states, const void* result) {
         }
     }
 
-    // ---- 一次性诊断：打印解析出的结构体字段 ----
-    if (n <= 5) {
-        LOGI("回调入口#%llu: result=%p", (unsigned long long)n, result);
-    }
-    if (result != nullptr && n <= 5) {
-        bool ok = range_is_readable(result, sizeof(CallbackCaptureResult));
-        LOGI("回调诊断#%llu: result=%p 可读=%d", (unsigned long long)n, result, ok ? 1 : 0);
-        if (ok) {
-            const CallbackCaptureResult* r0 = (const CallbackCaptureResult*)result;
-            LOGI("回调诊断: frame=%u numOut=%u outBufs=%p partial=%u",
-                 r0->frameNumber, r0->numOutputBuffers, r0->outputBuffers, r0->partialResult);
-            bool ok2 = r0->outputBuffers != nullptr &&
-                       range_is_readable(r0->outputBuffers, sizeof(CallbackStreamBuffer));
-            LOGI("回调诊断: outBufs可读=%d (需要 %zu 字节 struct=%zu)",
-                 ok2 ? 1 : 0, sizeof(CallbackStreamBuffer), sizeof(CallbackStreamBuffer));
-            if (!ok2) {
-                unsigned long long ss = 0, ee = 0;
-                char pm[8] = {0};
-                int pr = range_probe(r0->outputBuffers, sizeof(CallbackStreamBuffer), &ss, &ee, pm);
-                LOGI("回调诊断: outBufs=%p 探测=%d 段=[%llx-%llx] perms=%s",
-                     r0->outputBuffers, pr, ss, ee, pm);
-                // 怀疑是 TBI（Top-Byte Ignore）标记指针：剥掉最高字节再试
-                {
-                    uintptr_t raw = (uintptr_t)r0->outputBuffers;
-                    uintptr_t stripped = raw & 0x00FFFFFFFFFFFFFFULL;
-                    unsigned long long s2 = 0, e2 = 0;
-                    char p2[8] = {0};
-                    int pr2 = range_probe((const void*)stripped, sizeof(CallbackStreamBuffer), &s2, &e2, p2);
-                    LOGI("回调诊断: 剥掉高字节=%p 探测=%d 段=[%llx-%llx] perms=%s",
-                         (void*)stripped, pr2, s2, e2, p2);
-                    if (pr2 == 1 && pr == 0) {
-                        LOGI("回调诊断: ★ TBI 标记指针已确认，后续用剥离后的地址");
-                    }
-                }
-                // maps 本身是否读全了：统计行数 + 覆盖的最高地址
-                {
-                    FILE* mf = fopen("/proc/self/maps", "r");
-                    if (mf == nullptr) {
-                        LOGE("回调诊断: /proc/self/maps 打不开（errno=%d）", errno);
-                    } else {
-                        char ln[1024];
-                        long lines = 0, parsed = 0;
-                        unsigned long long hi = 0, lo = ~0ULL;
-                        while (fgets(ln, sizeof(ln), mf)) {
-                            lines++;
-                            unsigned long long a = 0, b = 0;
-                            if (sscanf(ln, "%llx-%llx", &a, &b) == 2) {
-                                parsed++;
-                                if (b > hi) hi = b;
-                                if (a < lo) lo = a;
-                            }
-                        }
-                        fclose(mf);
-                        LOGI("回调诊断: maps 行数=%ld 可解析=%ld 覆盖=[%llx-%llx]",
-                             lines, parsed, lo, hi);
-                    }
-                }
-            }
-            if (ok2) {
-                const CallbackStreamBuffer* sb0 = &r0->outputBuffers[0];
-                LOGI("回调诊断: sb0 stream=%p buffer=%p acqF=%d relF=%d st=%d looksHandle=%d",
-                     sb0->stream, sb0->buffer, sb0->acquireFence, sb0->releaseFence,
-                     sb0->status, looks_like_handle(sb0->buffer) ? 1 : 0);
-            }
-        }
-    }
-
     // ---- 回调层写像素：遍历本帧的所有输出缓冲区 ----
+    //
+    // 注意：cameraservice 传进来的指针是 TBI 标记指针（高字节是 tag），
+    // 必须先剥掉才能判断映射、才能解引用。
     if (enabled() && result != nullptr && range_is_readable(result, sizeof(CallbackCaptureResult))) {
         const CallbackCaptureResult* r = (const CallbackCaptureResult*)result;
-        uint32_t n = r->numOutputBuffers;
-        if (n > 0 && n <= 8 && r->outputBuffers != nullptr &&
-            range_is_readable(r->outputBuffers, n * sizeof(CallbackStreamBuffer))) {
-            for (uint32_t i = 0; i < n; i++) {
-                const CallbackStreamBuffer& sb = r->outputBuffers[i];
-                const void* hk = sb.buffer;
+        const uint32_t cnt = r->numOutputBuffers;
+        const CallbackStreamBuffer* bufs =
+            (const CallbackStreamBuffer*)untag_ptr(r->outputBuffers);
+        if (cnt > 0 && cnt <= 8 && bufs != nullptr &&
+            range_is_readable(bufs, cnt * sizeof(CallbackStreamBuffer))) {
+            for (uint32_t i = 0; i < cnt; i++) {
+                const CallbackStreamBuffer& sb = bufs[i];
+                const void* hk = untag_ptr(sb.buffer);
                 // buffer 可能是 handle 本身，也可能是指向 handle 的指针
-                if (!looks_like_handle(hk) && hk != nullptr && range_is_readable(hk, sizeof(void*))) {
-                    hk = *(const void* const*)hk;
+                if (!looks_like_handle(hk) && hk != nullptr &&
+                    range_is_readable(hk, sizeof(void*))) {
+                    hk = untag_ptr(*(const void* const*)hk);
                 }
                 if (looks_like_handle(hk)) {
                     paint_one_buffer_at_callback(hk, sb);
+                } else if (should_log("cbno handle")) {
+                    LOGI("回调层: buffer 不是 handle（sb.buffer=%p 剥离后=%p）",
+                         sb.buffer, hk);
                 }
             }
         }
