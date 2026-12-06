@@ -1295,7 +1295,21 @@ static void paint_one_buffer_at_callback(const void* handlePtr, const CallbackSt
     }
     int w = 0, hgt = 0, fmt = 0, stride = 0;
     const native_handle_local* h = (const native_handle_local*)handlePtr;
-    if (!handle_dims(h, &w, &hgt, &fmt, &stride)) return;
+    bool dimsOk = handle_dims(h, &w, &hgt, &fmt, &stride);
+    {
+        static std::atomic<int> dbg{0};
+        if (dbg.fetch_add(1) < 5) {
+            LOGI("回调写像素: dimsOk=%d w=%d h=%d fmt=0x%x stride=%d numFds=%d numInts=%d",
+                 dimsOk ? 1 : 0, w, hgt, fmt, stride,
+                 h ? h->numFds : -1, h ? h->numInts : -1);
+            if (h && h->numInts >= 8) {
+                const int* ints = (const int*)(h->data + h->numFds);
+                LOGI("回调写像素: ints[0..7]=%d %d %d %d %d %d %d %d",
+                     ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7]);
+            }
+        }
+    }
+    if (!dimsOk) return;
 
     // 排除 0x1000：ARM gralloc 格式表里没有该格式，lock 必然 ENOSYS。
     // 不做任何尝试，直接跳过（不影响其他流）。
