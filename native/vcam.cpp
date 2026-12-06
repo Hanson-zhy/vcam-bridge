@@ -1187,7 +1187,7 @@ static bool noafbc_enabled() {
 static bool hwrender_enabled() {
     char v[PROP_VALUE_MAX] = {0};
     if (__system_property_get("persist.vcam.hwrender", v) > 0) return v[0] != '0';
-    return true;   // 默认开启（GPU 写入实验需要）
+    return false;  // 默认关闭：实测会影响部分 App 的流配置协商
 }
 
 int32_t hookUsageOut(void* thiz, uint64_t* usage) {
@@ -1605,7 +1605,10 @@ __attribute__((constructor)) void vcamInit() {
 
     void* hGui = dlopen("libgui.so", RTLD_NOW);
     if (hGui != nullptr) {
-        void* pQ = sym(hGui, SYM_SURFACE_QUERY);
+        char sq[PROP_VALUE_MAX] = {0};
+        const bool wantSurfQuery =
+            __system_property_get("persist.vcam.surfquery", sq) > 0 && sq[0] == '1';
+        void* pQ = wantSurfQuery ? sym(hGui, SYM_SURFACE_QUERY) : nullptr;
         if (pQ != nullptr) {
             g_queryHook.target = pQ;
             g_queryHook.replace = (void*)hookSurfaceQuery;
