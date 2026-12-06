@@ -201,7 +201,8 @@ static bool install_hook(InlineHook& h, const char* tag) {
     h.ok = true;
     LOGI("%s: 已安装 target=%p trampoline=%p replace=%p", tag, h.target, h.trampoline, h.replace);
     LOGI("%s: 池回读 %02x %02x %02x %02x | %02x %02x %02x %02x", tag,
-         t[0], t[1], t[2], t[3], t[16], t[17], t[18], t[19]);
+         tramp[0], tramp[1], tramp[2], tramp[3],
+         tramp[16], tramp[17], tramp[18], tramp[19]);
     return true;
 }
 
