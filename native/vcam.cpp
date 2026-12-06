@@ -454,6 +454,29 @@ static Orient read_orient(const char* camId) {
     return o;
 }
 
+/**
+ * 共享帧是否已停止更新。
+ *
+ * 用途：PC 端按需推流，一旦停止（或画面长时间无变化被超时关闭），
+ * 手机相机应当**恢复成真实画面**，而不是继续显示最后一帧、更不是回退成纯色。
+ *
+ * 判定依据是文件 mtime：
+ *   now - mtime > persist.vcam.stale（默认 3 秒）→ 视为已停止
+ */
+static bool frame_is_stale() {
+    struct stat st;
+    if (stat(FRAME_PATH, &st) != 0) return true;
+
+    int stale_sec = 3;
+    char b[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("persist.vcam.stale", b) > 0) {
+        int v = atoi(b);
+        if (v >= 1 && v <= 600) stale_sec = v;
+    }
+    const time_t now = time(nullptr);
+    return (now - st.st_mtime) > stale_sec;
+}
+
 static bool blit_shared_frame(uint8_t* yp, size_t ystride,
                               uint8_t* cbp, uint8_t* crp, size_t cstride, size_t chroma_step,
                               int dstW, int dstH, const char* camId) {
@@ -683,7 +706,17 @@ ANWB* paint(ANWB* anwb, void* window, const char* camId) {
         return anwb;
     }
 
-    // 贴入真实画面；拿不到共享帧才回退纯色（避免黑屏，一眼能看出链路没通）
+    // 共享帧已停止更新（PC 端按需推流已关闭）→ 恢复真实画面，
+    // 不写任何像素，让相机按原样输出。
+    if (frame_is_stale()) {
+        if (should_log("stale")) LOGI("共享帧已停更，放行真实画面（相机恢复正常）");
+        g_gb_unlock(gbStorage);
+        g_gb_dtor(gbStorage);
+        munmap(gbStorage, 2048);
+        return anwb;
+    }
+
+    // 贴入真实画面；拿到共享帧但内容异常时才回退纯色（明显提示，不是黑屏）
     uint8_t* yp = (uint8_t*)yc.y;
     const bool blitted = blit_shared_frame(yp, yc.ystride,
                                            (uint8_t*)yc.cb, (uint8_t*)yc.cr,

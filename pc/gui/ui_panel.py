@@ -1,0 +1,371 @@
+# -*- coding: utf-8 -*-
+"""矩形控制台（普通系统窗口）。"""
+
+from __future__ import annotations
+
+from qtcompat import (
+    QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout,
+    QCheckBox, QSpinBox, QComboBox, QLineEdit, QFrame, QTimer, Signal,
+    FLAG_STAY_ON_TOP, CURSOR_POINTING, ALIGN_LEFT,
+)
+import theme
+import netutil
+from ui_frame import RegionFrame
+
+
+def _sep():
+    f = QFrame()
+    f.setObjectName("sep")
+    f.setFixedHeight(1)
+    return f
+
+
+def _dim(text):
+    lb = QLabel(text)
+    lb.setObjectName("dim")
+    return lb
+
+
+class StateDot(QLabel):
+    COLORS = {"idle": theme.IDLE, "ok": theme.OK, "warn": theme.WARN, "err": theme.ERR}
+
+    def __init__(self, parent=None):
+        QLabel.__init__(self, parent)
+        self.setFixedSize(10, 10)
+        self.set_color("idle")
+
+    def set_color(self, key):
+        self.setStyleSheet("background:%s;border-radius:5px;"
+                           % self.COLORS.get(key, theme.IDLE))
+
+
+class PanelWindow(QWidget):
+    switchToStrip = Signal()
+
+    def __init__(self, ctrl, parent=None):
+        QWidget.__init__(self, parent)
+        self.ctrl = ctrl
+        self.setWindowTitle("VCam 控制台")
+        self.setStyleSheet(theme.PANEL_QSS)
+        self.setMinimumWidth(460)
+        self.resize(460, 0)
+
+        self.frame = RegionFrame()
+        self.frame.geometryChanged.connect(self._on_frame_geometry)
+        self.frame.hide()
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(11)
+
+        # ---------------- 标题
+        top = QHBoxLayout()
+        title = QLabel("VCam 控制台")
+        title.setObjectName("title")
+        top.addWidget(title)
+        top.addStretch(1)
+        self.topmost = QCheckBox("置顶")
+        self.topmost.toggled.connect(self._apply_topmost)
+        top.addWidget(self.topmost)
+        root.addLayout(top)
+
+        # ---------------- 状态
+        srow = QHBoxLayout()
+        srow.setSpacing(8)
+        self.dot = StateDot()
+        srow.addWidget(self.dot)
+        self.status_label = QLabel("未启动")
+        self.status_label.setObjectName("value")
+        srow.addWidget(self.status_label)
+        srow.addStretch(1)
+        root.addLayout(srow)
+
+        root.addWidget(_sep())
+
+        # ---------------- 取景区
+        root.addWidget(self._section("取景区"))
+        r1 = QHBoxLayout()
+        r1.setSpacing(8)
+        self.frame_btn = QPushButton("显示取景框")
+        self.frame_btn.setCursor(CURSOR_POINTING)
+        self.frame_btn.clicked.connect(self._toggle_frame)
+        r1.addWidget(self.frame_btn, 1)
+
+        self.lock_box = QCheckBox("锁定尺寸")
+        self.lock_box.setChecked(True)       # 默认锁定，取消勾选即可自由拉伸
+        self.lock_box.setToolTip("默认锁定，只能移动位置；\n取消勾选后可以拖动右下角调整大小")
+        self.lock_box.toggled.connect(self._on_lock)
+        r1.addWidget(self.lock_box)
+        root.addLayout(r1)
+
+        self.region_label = QLabel("整屏")
+        self.region_label.setObjectName("dim")
+        root.addWidget(self.region_label)
+
+        root.addWidget(_sep())
+
+        # ---------------- 输出
+        root.addWidget(self._section("输出"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+
+        grid.addWidget(_dim("端口"), 0, 0)
+        self.port_box = QSpinBox()
+        self.port_box.setRange(1024, 65535)
+        self.port_box.setValue(ctrl.port)
+        grid.addWidget(self.port_box, 0, 1)
+
+        grid.addWidget(_dim("帧率"), 0, 2)
+        self.fps_box = QSpinBox()
+        self.fps_box.setRange(1, 60)
+        self.fps_box.setValue(int(ctrl.fps))
+        self.fps_box.setSuffix(" fps")
+        grid.addWidget(self.fps_box, 0, 3)
+
+        grid.addWidget(_dim("输出尺寸"), 1, 0)
+        self.size_box = QComboBox()
+        for label, w, h in (
+            ("1280 × 720（推荐）", 1280, 720),
+            ("960 × 540（省带宽）", 960, 540),
+            ("640 × 480（最快）", 640, 480),
+            ("1920 × 1080（清晰）", 1920, 1080),
+        ):
+            self.size_box.addItem(label, (w, h))
+        grid.addWidget(self.size_box, 1, 1, 1, 3)
+
+        grid.addWidget(_dim("无变化超时"), 2, 0)
+        self.idle_box = QSpinBox()
+        self.idle_box.setRange(0, 3600)
+        self.idle_box.setValue(60)
+        self.idle_box.setSuffix(" 秒")
+        self.idle_box.setToolTip("画面这么久没有变化就自动停止推流，\n让手机相机恢复正常。0 = 不超时")
+        grid.addWidget(self.idle_box, 2, 1)
+        grid.addWidget(_dim("（0 = 不超时）"), 2, 2, 1, 2)
+        root.addLayout(grid)
+
+        root.addWidget(_sep())
+
+        # ---------------- 网络
+        root.addWidget(self._section("手机要连的地址"))
+        nrow = QHBoxLayout()
+        nrow.setSpacing(8)
+        self.ip_box = QComboBox()
+        self.ip_box.setEditable(True)          # 允许手动输入
+        for ip in netutil.list_local_ips():
+            self.ip_box.addItem(ip)
+        nrow.addWidget(self.ip_box, 1)
+
+        self.refresh_ip_btn = QPushButton("刷新")
+        self.refresh_ip_btn.setFixedWidth(56)
+        self.refresh_ip_btn.setCursor(CURSOR_POINTING)
+        self.refresh_ip_btn.clicked.connect(self._refresh_ips)
+        nrow.addWidget(self.refresh_ip_btn)
+        root.addLayout(nrow)
+
+        srow2 = QHBoxLayout()
+        srow2.setSpacing(8)
+        self.scan_btn = QPushButton("扫描手机")
+        self.scan_btn.setCursor(CURSOR_POINTING)
+        self.scan_btn.setToolTip("扫描当前 IP 所在网段里开着 5555 端口（adb）的设备")
+        self.scan_btn.clicked.connect(self._scan_phone)
+        srow2.addWidget(self.scan_btn, 1)
+        root.addLayout(srow2)
+
+        self.scan_label = QLabel("")
+        self.scan_label.setObjectName("dim")
+        self.scan_label.setWordWrap(True)
+        root.addWidget(self.scan_label)
+
+        root.addWidget(_sep())
+
+        # ---------------- 附加信息（默认全关）
+        # 这些就是原来测试帧里二维码周边那些装饰（时钟/心跳条/文字），
+        # 现在做成可开关 + 文字可自定义，默认一个都不显示。
+        root.addWidget(self._section("附加信息（默认全部关闭）"))
+        orow = QHBoxLayout()
+        orow.setSpacing(14)
+        self.clock_box = QCheckBox("时钟")
+        self.clock_box.setChecked(False)
+        self.clock_box.toggled.connect(self._on_overlay)
+        orow.addWidget(self.clock_box)
+
+        self.beat_box = QCheckBox("心跳条")
+        self.beat_box.setChecked(False)
+        self.beat_box.toggled.connect(self._on_overlay)
+        orow.addWidget(self.beat_box)
+        orow.addStretch(1)
+        root.addLayout(orow)
+
+        trow = QHBoxLayout()
+        trow.setSpacing(8)
+        self.text_box = QLineEdit()
+        self.text_box.setPlaceholderText("二维码旁边的自定义文字（留空则不显示）")
+        self.text_box.textChanged.connect(self._on_overlay)
+        trow.addWidget(self.text_box, 1)
+        root.addLayout(trow)
+
+        root.addWidget(_sep())
+
+        # ---------------- 运行数据
+        self.info = QLabel("—")
+        self.info.setObjectName("dim")
+        self.info.setWordWrap(True)
+        root.addWidget(self.info)
+
+        self.hint = QLabel("启动后这里会显示手机端要填的地址")
+        self.hint.setWordWrap(True)
+        self.hint.setStyleSheet(
+            "background:%s;border:1px solid %s;border-radius:6px;"
+            "padding:8px;color:%s;" % (theme.BG_SOFT, theme.BORDER, theme.FG_DIM))
+        root.addWidget(self.hint)
+
+        # ---------------- 按钮
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        self.toggle_btn = QPushButton("启动推流")
+        self.toggle_btn.setObjectName("primary")
+        self.toggle_btn.setCursor(CURSOR_POINTING)
+        self.toggle_btn.clicked.connect(self._on_toggle)
+        btns.addWidget(self.toggle_btn, 2)
+
+        self.strip_btn = QPushButton("切换长条")
+        self.strip_btn.setCursor(CURSOR_POINTING)
+        self.strip_btn.clicked.connect(self.switchToStrip.emit)
+        btns.addWidget(self.strip_btn, 1)
+        root.addLayout(btns)
+
+        ctrl.stateChanged.connect(self.refresh)
+        self.refresh()
+
+    # ---------------- 小工具
+    def _section(self, text):
+        lb = QLabel(text)
+        lb.setObjectName("dim")
+        return lb
+
+    def _apply_topmost(self, on):
+        self.setWindowFlag(FLAG_STAY_ON_TOP, bool(on))
+        self.show()
+
+    # ---------------- 取景框
+    def _toggle_frame(self):
+        if self.frame.isVisible():
+            self.frame.hide()
+            self.frame_btn.setText("显示取景框")
+            self.ctrl.set_region(None)
+            self.region_label.setText("整屏")
+        else:
+            self.frame.show()
+            self.frame.raise_()
+            self.frame_btn.setText("隐藏取景框")
+            self._on_frame_geometry(self.frame.region())
+
+    def _on_lock(self, locked):
+        self.frame.set_locked(locked)
+
+    def _on_frame_geometry(self, rect):
+        x, y, w, h = rect
+        self.ctrl.set_region((x, y, w, h))
+        self.region_label.setText("取景区 %d, %d  ·  %d × %d" % (x, y, w, h))
+
+    # ---------------- 网络
+    def _refresh_ips(self):
+        cur = self.ip_box.currentText()
+        self.ip_box.clear()
+        for ip in netutil.list_local_ips():
+            self.ip_box.addItem(ip)
+        if cur:
+            self.ip_box.setEditText(cur)
+
+    def _scan_phone(self):
+        base = self.ip_box.currentText().strip()
+        if not base.count(".") == 3:
+            self.scan_label.setText("先选一个本机 IP")
+            return
+        self.scan_btn.setEnabled(False)
+        self.scan_label.setText("正在扫描 %s.0/24 …" % base.rsplit(".", 1)[0])
+
+        def done(results):
+            # 回调在子线程里，交回主线程更新界面
+            QTimer.singleShot(0, lambda: self._scan_done(results))
+
+        netutil.scan_subnet_async(base, done)
+
+    def _scan_done(self, results):
+        self.scan_btn.setEnabled(True)
+        if not results:
+            self.scan_label.setText("没找到开 5555 的设备（手机可能没连同一网络）")
+            return
+        lines = ["找到 %d 台：" % len(results)]
+        for ip, ms in results[:6]:
+            lines.append("  %s  (%d ms)" % (ip, ms))
+        self.scan_label.setText("\n".join(lines))
+
+    # ---------------- 叠加
+    def _on_overlay(self):
+        self.ctrl.set_overlay(
+            clock=self.clock_box.isChecked(),
+            heartbeat=self.beat_box.isChecked(),
+            text=self.text_box.text().strip(),
+        )
+
+    # ---------------- 启停
+    def _on_toggle(self):
+        if self.ctrl.running:
+            self.ctrl.stop()
+            return
+        w, h = self.size_box.currentData()
+        ok = self.ctrl.start(
+            port=self.port_box.value(),
+            fps=self.fps_box.value(),
+            max_w=w, max_h=h,
+            monitor=0,
+        )
+        if self.ctrl.server is not None:
+            self.ctrl.server.idle_timeout = self.idle_box.value()
+        if not ok and self.ctrl.last_error:
+            self.info.setText("启动失败：" + self.ctrl.last_error)
+
+    # ---------------- 刷新
+    def refresh(self):
+        key, text = self.ctrl.health()
+        self.dot.set_color(key)
+        self.status_label.setText(text)
+
+        if self.ctrl.running:
+            self.toggle_btn.setText("停止推流")
+            self.toggle_btn.setObjectName("danger")
+        else:
+            self.toggle_btn.setText("启动推流")
+            self.toggle_btn.setObjectName("primary")
+        self.toggle_btn.style().unpolish(self.toggle_btn)
+        self.toggle_btn.style().polish(self.toggle_btn)
+
+        for w in (self.port_box, self.fps_box, self.size_box, self.idle_box):
+            w.setEnabled(not self.ctrl.running)
+
+        st = self.ctrl.status()
+        if self.ctrl.running:
+            size = st.get("size") or [0, 0]
+            idle = st.get("idle_sec", 0)
+            self.info.setText(
+                "输出 {w}×{h}    已发送 {frames} 帧\n"
+                "手机连接 {clients}    运行 {up:.0f} 秒    静止 {idle:.0f} 秒".format(
+                    w=size[0], h=size[1], frames=st.get("frames", 0),
+                    clients=st.get("clients", 0),
+                    up=st.get("uptime_sec", 0), idle=idle))
+            host = self.ip_box.currentText().strip()
+            self.hint.setText("手机端设置：\nsetprop persist.vcam.pc %s:%d"
+                              % (host, self.port_box.value()))
+        else:
+            if st.get("auto_stopped"):
+                self.info.setText("已自动停止：" +
+                                  (self.ctrl.last_error or "画面长时间无变化"))
+            else:
+                self.info.setText("—")
+            self.hint.setText("启动后这里会显示手机端要填的地址")
+
+    def closeEvent(self, ev):
+        self.frame.close()
+        QWidget.closeEvent(self, ev)
