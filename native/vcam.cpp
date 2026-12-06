@@ -68,6 +68,11 @@ const volatile unsigned char g_tramp_pool[4096] = {0};
 // =====================================================================
 // 符号真身追踪
 //
+// 注意：目前只有「曾经」用于 HAL 符号。三个流输出钩子实测**不需要**跟随，
+// 直接钩符号地址即可；给它们套 follow_thunk 反而会把钩子装到错误位置
+// （该符号本身就是真函数，只是开头恰好与桩模式相似）。
+//
+//
 // 实测某些符号地址并不是函数本体，而是一张 8 字节一格的桩表：
 //      <sym>       bti c ; b #0x377340
 //      <sym>+8     bti c ; b #0x377250   ← 下一格的另一个函数
@@ -651,7 +656,7 @@ __attribute__((constructor)) void vcamInit() {
 
     void* pOut = sym(hCam, SYM_OUT);
     if (pOut) {
-        g_outHook.target = follow_thunk(pOut);
+        g_outHook.target = pOut;
         g_outHook.replace = (void*)hookOut;
         if (install_hook(g_outHook, "Camera3OutputStream")) {
             g_orig_out = (fn_queue)g_outHook.trampoline;
@@ -660,7 +665,7 @@ __attribute__((constructor)) void vcamInit() {
 
     void* pShared = sym(hCam, SYM_SHARED);
     if (pShared) {
-        g_sharedHook.target = follow_thunk(pShared);
+        g_sharedHook.target = pShared;
         g_sharedHook.replace = (void*)hookShared;
         if (install_hook(g_sharedHook, "Camera3SharedOutputStream")) {
             g_orig_shared = (fn_queue)g_sharedHook.trampoline;
@@ -669,7 +674,7 @@ __attribute__((constructor)) void vcamInit() {
 
     void* pPreview = sym(hCam, SYM_PREVIEW);
     if (pPreview) {
-        g_previewHook.target = follow_thunk(pPreview);
+        g_previewHook.target = pPreview;
         g_previewHook.replace = (void*)hookPreview;
         if (install_hook(g_previewHook, "PreviewFrameSpacer")) {
             g_orig_preview = (fn_preview)g_previewHook.trampoline;
