@@ -196,7 +196,7 @@ static bool install_hook(InlineHook& h, const char* tag) {
     memcpy(tgt, patch, 16);
 
     __builtin___clear_cache((char*)tgt, (char*)tgt + 16);
-    __builtin___clear_cache((char*)t, (char*)t + 32);
+    __builtin___clear_cache((char*)tramp, (char*)tramp + 32);
 
     h.ok = true;
     LOGI("%s: 已安装 target=%p trampoline=%p replace=%p", tag, h.target, h.trampoline, h.replace);
