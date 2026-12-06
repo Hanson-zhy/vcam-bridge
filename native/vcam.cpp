@@ -355,6 +355,18 @@ bool enabled() {
     return true;   // 默认开启
 }
 
+/** persist.vcam.verbose=1 时打印排查细节。 */
+static bool verbose_enabled() {
+    static std::atomic<int> cached{-1};
+    int v = cached.load();
+    if (v < 0) {
+        char b[PROP_VALUE_MAX] = {0};
+        v = (__system_property_get("persist.vcam.verbose", b) > 0 && b[0] == '1') ? 1 : 0;
+        cached.store(v);
+    }
+    return v == 1;
+}
+
 /** 按秒节流：同一 key 每秒最多打印一次。 */
 static bool should_log(const char* key) {
     // 容量必须 >= 实际调用点数量，否则超出的 key 会被静默丢弃（踩过）
