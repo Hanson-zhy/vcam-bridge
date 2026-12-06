@@ -1001,8 +1001,9 @@ void hookHAL(void* states, const void* result) {
                          g_find_entry ? 1 : 0, g_update_entry ? 1 : 0);
                 }
             }
-            if (tot % 200 == 0) {
-                LOGI("结果统计: 共 %u 次，其中带元数据 %u 次", tot, withMeta.load());
+            if (tot == 1 || tot % 30 == 0) {
+                LOGI("结果统计: 共 %u 次，带元数据 %u 次（本帧 metadata=%p numOut=%u）",
+                     tot, withMeta.load(), meta, rr->numOutputBuffers);
             }
         }
     }
