@@ -356,12 +356,13 @@ bool enabled() {
 
 /** 按秒节流：同一 key 每秒最多打印一次。 */
 static bool should_log(const char* key) {
-    static const char* keys[8] = {0};
-    static int64_t times[8] = {0};
+    // 容量必须 >= 实际调用点数量，否则超出的 key 会被静默丢弃（踩过）
+    static const char* keys[16] = {0};
+    static int64_t times[16] = {0};
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     int64_t now = (int64_t)ts.tv_sec;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 16; ++i) {
         if (keys[i] == key) {
             if (times[i] == now) return false;
             times[i] = now;
@@ -579,7 +580,11 @@ ANWB* paint(ANWB* anwb, void* window) {
     android_ycbcr_t yc;
     memset(&yc, 0, sizeof(yc));
     if (g_gb_lock_yuv(gbStorage, USAGE_SW_RW, &yc) != 0 || yc.y == nullptr) {
-        if (should_log("lockfail")) LOGE("lockYCbCr 失败 fmt=0x%x %dx%d", fmt, w, h);
+        static std::atomic<int> lf{0};
+        const int n = lf.fetch_add(1) + 1;
+        if (n <= 3 || should_log("lockfail")) {
+            LOGE("lockYCbCr 失败第 %d 次 fmt=0x%x %dx%d stride=%d y=%p", n, fmt, w, h, anwb->stride, yc.y);
+        }
         g_gb_dtor(gbStorage);
         munmap(gbStorage, 2048);
         return anwb;
