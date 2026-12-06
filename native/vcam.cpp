@@ -1364,8 +1364,19 @@ void hookHAL(void* states, const void* result) {
         const uint32_t cnt = r->numOutputBuffers;
         const CallbackStreamBuffer* bufs =
             (const CallbackStreamBuffer*)untag_ptr(r->outputBuffers);
+        if (n <= 3) {
+            LOGI("回调遍历#%llu: cnt=%u bufs(剥标签后)=%p 可读=%d",
+                 (unsigned long long)n, cnt, bufs,
+                 (bufs && range_is_readable(bufs, cnt ? cnt * sizeof(CallbackStreamBuffer) : 1)) ? 1 : 0);
+        }
         if (cnt > 0 && cnt <= 8 && bufs != nullptr &&
             range_is_readable(bufs, cnt * sizeof(CallbackStreamBuffer))) {
+            if (n <= 3) {
+                const CallbackStreamBuffer& z = bufs[0];
+                LOGI("回调遍历#%llu: sb0.buffer=%p 剥标签=%p 是handle=%d",
+                     (unsigned long long)n, z.buffer, untag_ptr(z.buffer),
+                     looks_like_handle(untag_ptr(z.buffer)) ? 1 : 0);
+            }
             for (uint32_t i = 0; i < cnt; i++) {
                 const CallbackStreamBuffer& sb = bufs[i];
                 const void* hk = untag_ptr(sb.buffer);

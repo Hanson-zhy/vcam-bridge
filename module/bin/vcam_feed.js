@@ -63,7 +63,96 @@ function log(...a) {
 
 // ---------------------------------------------------------------- 拉帧
 
-async function pullOnce() {
+const net = require('node:net')
+
+/**
+ * 单连接持续收帧。
+ *
+ * 为什么不用 fetch：每次 HTTP 请求都要新建 TCP，走 DERP 中继时握手约 1.5 秒，
+ * 实测只有 0.47fps。改成一条长连接后，带宽成为唯一瓶颈（本地 26fps）。
+ *
+ * 协议：服务端不停写 [16 字节头][I420 数据]，客户端按头里的 w/h 算长度切帧。
+ */
+function streamLoop() {
+  const [host, portStr] = PC.split(':')
+  const port = Number(portStr || '8000')
+  let stopped = false
+
+  const connect = () => {
+    if (stopped) return
+    const sock = net.connect({ host, port }, () => {
+      sock.write(`GET /stream.yuv HTTP/1.1\r\nHost: ${host}:${port}\r\nConnection: keep-alive\r\n\r\n`)
+      log(`已连接 ${host}:${port}/stream.yuv`)
+      failures = 0
+    })
+    let buf = Buffer.alloc(0)
+    let headerPassed = false
+
+    sock.on('data', (chunk) => {
+      buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk])
+
+      if (!headerPassed) {
+        // 跳过 HTTP 响应头
+        const idx = buf.indexOf('\r\n\r\n')
+        if (idx < 0) return
+        buf = buf.subarray(idx + 4)
+        headerPassed = true
+      }
+
+      for (;;) {
+        if (buf.length < 16) return
+        if (buf.toString('ascii', 0, 4) !== 'VCAM') {
+          // 流错位：丢掉一个字节重新找
+          buf = buf.subarray(1)
+          continue
+        }
+        const w = buf.readUInt32LE(4)
+        const h = buf.readUInt32LE(8)
+        const fmt = buf.readUInt32LE(12)
+        if (fmt !== 1 || w < 16 || h < 16 || w > 4096 || h > 4096) {
+          buf = buf.subarray(1)
+          continue
+        }
+        const need = 16 + w * h + (w >> 1) * (h >> 1) * 2
+        if (buf.length < need) return
+
+        const frame = buf.subarray(0, need)
+        buf = buf.subarray(need)
+        try {
+          fs.writeFileSync(TMP, frame)
+          fs.renameSync(TMP, OUT)
+          latest = frame
+          lastOkAt = Date.now()
+          seq += 1
+          if (seq === 1 || seq % 100 === 0) {
+            log(`已收 ${seq} 帧  ${w}x${h}  ${(need / 1024).toFixed(0)}KB`)
+          }
+        } catch (e) {
+          lastError = e.message
+        }
+      }
+    })
+
+    sock.on('error', (e) => {
+      failures += 1
+      lastError = e.message
+      if (failures === 1 || failures % 10 === 0) {
+        log(`连接失败 x${failures}: ${e.message}（PC=${PC}）`)
+      }
+    })
+
+    sock.on('close', () => {
+      if (stopped) return
+      failures += 1
+      setTimeout(connect, 1000)
+    })
+  }
+
+  connect()
+  return () => { stopped = true }
+}
+
+async function pullOnce_removed() {
   const url = `http://${PC}/frame.yuv`
   const res = await fetch(url, { signal: AbortSignal.timeout(3000) })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -145,9 +234,8 @@ function serve() {
 
 // ---------------------------------------------------------------- 启动
 
-log(`启动：PC=${PC} 目标=${OUT} fps=${FPS}`)
+log(`启动：PC=${PC} 目标=${OUT}（单连接流模式）`)
 serve()
-loop().catch((e) => {
-  log(`主循环异常退出: ${e.stack || e.message}`)
-  process.exit(1)
-})
+streamLoop()
+process.on('SIGTERM', () => process.exit(0))
+process.on('SIGINT', () => process.exit(0))
