@@ -1,0 +1,689 @@
+// VCam —— cameraserver 进程内的相机帧替换
+//
+// =====================================================================
+// 这一版只保留「已验证可用」的那一条路径，研究阶段的实验代码全部删除。
+//
+// 已验证可用的链路（2026-12-06 实测，微信扫一扫能扫出注入的二维码）：
+//
+//   PC 生成 I420 帧  →  HTTP  →  手机侧拉流器（独立 Node 进程）
+//        →  原子写入 /data/misc/cameraserver/vcam_frame.i420
+//        →  本库 mmap 读取 + 等比缩放 + 黑边
+//        →  写进相机 YUV 缓冲区（lockYCbCr）
+//
+// 流处理策略：
+//   fmt = 0x1000（MTK UFBC 私有格式）  → 原样放行，一个字节都不碰
+//   fmt = 0x23 / 0x11 / YV12（标准）    → 替换成 PC 画面
+//   其他格式                            → 跳过
+//
+// 为什么 0x1000 必须完全放行（血泪教训）：
+//   它是 UFBC 硬件压缩缓冲区，六种写入方式全部实测失败
+//   （lockYCbCr / lock / mmap(fd) / 伪装 format / 自建 buffer 替换 / EGL 渲染）。
+//   研究阶段这里留了实验代码，其中「自己分配一块缓冲区返回给下游」这一条，
+//   会让 SurfaceTexture 拿到不归它管的内存 → 预览黑屏 →
+//   Camera1 兼容层的单次抓帧请求失败 → 0x23 分析流不创建 → 微信扫不出码。
+//   改成一进函数就 return anwb 之后，整条链路自动恢复。
+//
+// 注入方式：ptrace 注入到运行中的 cameraserver（见 inject/vcam_inject.c），
+//   加载本库后由 constructor 安装内联钩子。
+// =====================================================================
+
+#include <android/log.h>
+#include <dlfcn.h>
+#include <sys/system_properties.h>
+#include <sys/stat.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <atomic>
+
+#include <sys/mman.h>
+
+#define LOG_TAG "VCamNative"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+namespace {
+
+// =====================================================================
+// trampoline 池：必须放在本库的代码段里
+//
+// 不能用 mmap 申请匿名内存——Android 10+ 的 W^X 策略禁止同时可写可执行的
+// 匿名映射（execmem），实测 mmap(PROT_RWX, MAP_ANON) 返回 EACCES。
+// 放在 .text 里则是文件映射，mprotect 成 RWX 写入即可。
+//
+// aligned(4096)：必须独占一页。否则与正在执行的构造函数共页，
+// 写页属性时会让当前指令段 SIGSEGV（实测踩过，表现为 cameraserver 崩溃循环）。
+//
+// const volatile 是折中：
+//   非 const → 链接器生成「同时可写可执行」的段，Android 链接器拒绝加载；
+//   const   → 写入属于 UB，普通 memcpy 会被优化掉，池永远全 0（实测 SIGILL）；
+//   const volatile + volatile 存储 → 既可执行又能真正写进去。
+// =====================================================================
+extern "C" __attribute__((section(".text.tramp"), used, aligned(4096), visibility("default")))
+const volatile unsigned char g_tramp_pool[4096] = {0};
+
+// =====================================================================
+// 符号真身追踪
+//
+// 注意：目前只有「曾经」用于 HAL 符号。三个流输出钩子实测**不需要**跟随，
+// 直接钩符号地址即可；给它们套 follow_thunk 反而会把钩子装到错误位置
+// （该符号本身就是真函数，只是开头恰好与桩模式相似）。
+//
+//
+// 实测某些符号地址并不是函数本体，而是一张 8 字节一格的桩表：
+//      <sym>       bti c ; b #0x377340
+//      <sym>+8     bti c ; b #0x377250   ← 下一格的另一个函数
+// 内联钩子改写前 16 字节等于同时改掉两个桩，会把调用者张冠李戴到错误函数。
+// 这里连续跟随，直到遇到正常函数序言。
+// =====================================================================
+static void* follow_thunk(void* p) {
+    for (int i = 0; i < 6; ++i) {
+        if (p == nullptr) return p;
+        const uint32_t* w = (const uint32_t*)p;
+        if (w[0] == 0xd503245fu && (w[1] & 0xFC000000u) == 0x14000000u) {
+            int32_t imm = (int32_t)(w[1] & 0x03FFFFFFu);
+            if (imm & 0x02000000) imm -= 0x04000000;   // 符号扩展
+            p = (char*)p + 8 + (int64_t)imm * 4;
+            continue;
+        }
+        break;
+    }
+    return p;
+}
+
+/** 判断 [addr, addr+len) 是否完整落在当前进程的可读映射内。 */
+static bool range_is_readable(const void* addr, size_t len) {
+    if (addr == nullptr || len == 0) return false;
+    uintptr_t cur = (uintptr_t)addr;
+    const uintptr_t end = cur + len;
+
+    FILE* f = fopen("/proc/self/maps", "r");
+    if (f == nullptr) return false;
+
+    char line[1024];
+    bool ok = false;
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long long s = 0, e = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%llx-%llx %7s", &s, &e, perms) != 3) continue;
+        if (strchr(perms, 'r') == nullptr) continue;
+        if (s <= cur && cur < e) {
+            cur = (uintptr_t)e;
+            if (cur >= end) { ok = true; break; }
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
+// =====================================================================
+// 最小 ARM64 内联钩子
+//
+// 不用现成库的原因：And64InlineHook 等 2018 年的实现不处理 ARMv8.5 的 BTI，
+// 而本机函数以 `bti c`(0xd503245f) 开头，实测静默失败。
+//
+// 做法：
+//   目标函数前 16 字节 ←  ldr x17,#8 ; br x17 ; <8 字节 replace 地址>
+//   原 16 字节搬到 trampoline，末尾跳回「目标+16」
+// 目标函数的前 4 条指令都是位置无关的 prologue，直接搬移无需重定位。
+// =====================================================================
+struct InlineHook {
+    void* target = nullptr;
+    void* trampoline = nullptr;
+    void* replace = nullptr;
+    uint8_t saved[16] = {0};
+    bool ok = false;
+};
+
+/**
+ * 把地址所在页改成 RWX。
+ *
+ * 注意：写完后**不要**改回 RX —— 实测第二步会被 Android 17 内核拒绝
+ * （EACCES 且无 SELinux 记录），保持 RWX 是可用的折中。
+ * 另外 SELinux 需要 execmem + execmod（见模块的 sepolicy.rule）。
+ */
+static bool make_writable(void* addr, size_t len) {
+    uintptr_t page = reinterpret_cast<uintptr_t>(addr) & ~(uintptr_t)(getpagesize() - 1);
+    size_t total = ((reinterpret_cast<uintptr_t>(addr) + len) - page);
+    if (mprotect(reinterpret_cast<void*>(page), total,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGE("mprotect(RWX) 失败 addr=%p errno=%d", addr, errno);
+        return false;
+    }
+    return true;
+}
+
+static bool install_hook(InlineHook& h, const char* tag) {
+    if (h.target == nullptr || h.replace == nullptr) return false;
+
+    static std::atomic<int> poolIdx{0};
+    int idx = poolIdx.fetch_add(1);
+    if (idx * 64 + 64 > (int)sizeof(g_tramp_pool)) {
+        LOGE("%s: trampoline 池已满", tag);
+        return false;
+    }
+    uint8_t* tramp = (uint8_t*)(g_tramp_pool + idx * 64);
+    if (!make_writable(tramp, 64)) {
+        LOGE("%s: trampoline 池无法改为可写", tag);
+        return false;
+    }
+    h.trampoline = tramp;
+
+    uint8_t* tgt = (uint8_t*)h.target;
+    memcpy(h.saved, tgt, 16);
+
+    // trampoline = 原始 16 字节 + 跳回 target+16
+    uint8_t code[32];
+    memcpy(code, h.saved, 16);
+    uint64_t back = (uint64_t)(tgt + 16);
+    uint32_t* c32 = (uint32_t*)(code + 16);
+    c32[0] = 0x58000051u;   // ldr x17, #8
+    c32[1] = 0xD61F0220u;   // br  x17
+    memcpy(code + 24, &back, 8);
+    {
+        volatile uint8_t* v = tramp;
+        for (int i = 0; i < 32; ++i) v[i] = code[i];
+    }
+
+    // 改写目标前 16 字节：跳进 replace
+    if (!make_writable(tgt, 16)) {
+        LOGE("%s: 无法写入目标代码页", tag);
+        return false;
+    }
+    uint32_t patch[4];
+    patch[0] = 0x58000051u;
+    patch[1] = 0xD61F0220u;
+    uint64_t dest = (uint64_t)h.replace;
+    memcpy(&patch[2], &dest, 8);
+    memcpy(tgt, patch, 16);
+
+    __builtin___clear_cache((char*)tgt, (char*)tgt + 16);
+    __builtin___clear_cache((char*)tramp, (char*)tramp + 32);
+
+    h.ok = true;
+    LOGI("%s: 已安装 target=%p trampoline=%p replace=%p", tag, h.target, h.trampoline, h.replace);
+    LOGI("%s: 池回读 %02x %02x %02x %02x | %02x %02x %02x %02x", tag,
+         tramp[0], tramp[1], tramp[2], tramp[3],
+         tramp[16], tramp[17], tramp[18], tramp[19]);
+    return true;
+}
+
+// =====================================================================
+// 结构镜像（与 AOSP 对齐，字段偏移见注释，便于日后核对）
+// =====================================================================
+struct android_native_base_local {
+    int magic;         // 0
+    int version;       // 4
+    void* reserved[4]; // 8..39
+    void (*incRef)(void*);  // 40
+    void (*decRef)(void*);  // 48
+};                     // sizeof = 56
+
+struct ANWB {
+    android_native_base_local common;  // 0..55
+    int width;              // 56
+    int height;             // 60
+    int stride;             // 64
+    int format;             // 68
+    int usage_deprecated;   // 72
+    int _pad;               // 76
+    uintptr_t layerCount;   // 80
+    void* reserved1[1];     // 88
+    const void* handle;     // 96
+    uint64_t usage;         // 104
+    void* reserved_proc[7];
+};
+
+// NDK 未暴露 cutils 的 native_handle_t，这里放最小定义
+struct native_handle_local {
+    int version;
+    int numFds;
+    int numInts;
+    int data[0];
+};
+
+struct android_ycbcr_t {
+    void* y;
+    void* cb;
+    void* cr;
+    size_t ystride;
+    size_t cstride;
+    size_t chroma_step;
+    uint32_t reserved[8];
+};
+
+// =====================================================================
+// 目标符号
+// =====================================================================
+
+// 预览节流层（Android 14+ 新增），夹在输出流与 Surface 之间。
+// 第三方 App（微信等）的预览流走这里。
+constexpr const char* SYM_PREVIEW =
+    "_ZN7android7camera318PreviewFrameSpacer18queuePreviewBufferElliP19ANativeWindowBufferi";
+
+constexpr const char* SYM_OUT =
+    "_ZN7android7camera319Camera3OutputStream21queueBufferToConsumer"
+    "ERNS_2spI13ANativeWindowEEP19ANativeWindowBufferi"
+    "RKNSt3__16vectorImNS8_9allocatorImEEEE";
+
+constexpr const char* SYM_SHARED =
+    "_ZN7android7camera325Camera3SharedOutputStream21queueBufferToConsumer"
+    "ERNS_2spI13ANativeWindowEEP19ANativeWindowBufferi"
+    "RKNSt3__16vectorImNS8_9allocatorImEEEE";
+
+// GraphicBuffer 包装 + 锁
+constexpr const char* SYM_GB_CTOR     = "_ZN7android13GraphicBufferC1EPK13native_handleNS0_16HandleWrapMethodEjjijmj";
+constexpr const char* SYM_GB_DTOR     = "_ZN7android13GraphicBufferD1Ev";
+constexpr const char* SYM_GB_LOCK_YUV = "_ZN7android13GraphicBuffer9lockYCbCrEjP13android_ycbcr";
+constexpr const char* SYM_GB_UNLOCK   = "_ZN7android13GraphicBuffer6unlockEv";
+
+// 像素格式
+constexpr int FMT_YUV420_888   = 0x23;        // YUV_420_888      → 可写
+constexpr int FMT_NV21         = 0x11;        // YCrCb_420_SP     → 可写
+constexpr int FMT_YV12_FOURCC  = 0x32315659;  // "YV12"           → 可写
+constexpr int FMT_PRIVATE_1000 = 0x1000;      // MTK UFBC 私有    → 只放行
+
+constexpr uint32_t USAGE_SW_RW = 0x3 | 0x30;  // SW_READ_OFTEN | SW_WRITE_OFTEN
+
+// =====================================================================
+// 函数指针类型与全局
+// =====================================================================
+typedef void (*fn_queue)(void*, void*, ANWB*, int, void*);
+typedef void (*fn_preview)(void*, int64_t, int64_t, int, ANWB*, int);
+
+typedef void (*fn_gb_ctor)(void*, const void* handle, int wrapMethod,
+                           uint32_t w, uint32_t h, int32_t format,
+                           uint32_t usage, uint32_t layerCount, uint32_t stride);
+typedef void (*fn_gb_dtor)(void*);
+typedef int  (*fn_gb_lock_yuv)(void*, uint32_t, android_ycbcr_t*);
+typedef int  (*fn_gb_unlock)(void*);
+
+fn_gb_ctor     g_gb_ctor     = nullptr;
+fn_gb_dtor     g_gb_dtor     = nullptr;
+fn_gb_lock_yuv g_gb_lock_yuv = nullptr;
+fn_gb_unlock   g_gb_unlock   = nullptr;
+
+fn_queue   g_orig_out     = nullptr;
+fn_queue   g_orig_shared  = nullptr;
+fn_preview g_orig_preview = nullptr;
+
+static InlineHook g_outHook;
+static InlineHook g_sharedHook;
+static InlineHook g_previewHook;
+
+// 重入保护：本库在 paint() 里也会触发 Surface 操作，可能再次进入 hook
+std::atomic<bool> g_inHook{false};
+
+// =====================================================================
+// 运行期开关
+//
+// 用系统属性而不是文件：cameraserver 跑在 u:r:cameraserver:s0，
+// 没有 /data/adb 的访问权。
+// =====================================================================
+bool enabled() {
+    char v[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("persist.vcam.enable", v) > 0) return v[0] != '0';
+    if (__system_property_get("vcam.enable", v) > 0) return v[0] != '0';
+    return true;   // 默认开启
+}
+
+/** 按秒节流：同一 key 每秒最多打印一次。 */
+static bool should_log(const char* key) {
+    static const char* keys[8] = {0};
+    static int64_t times[8] = {0};
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now = (int64_t)ts.tv_sec;
+    for (int i = 0; i < 8; ++i) {
+        if (keys[i] == key) {
+            if (times[i] == now) return false;
+            times[i] = now;
+            return true;
+        }
+        if (keys[i] == nullptr) {
+            keys[i] = key;
+            times[i] = now;
+            return true;
+        }
+    }
+    return false;
+}
+
+// =====================================================================
+// 共享帧读取 + 等比缩放 + 黑边
+//
+// 数据来源：/data/misc/cameraserver/vcam_frame.i420
+//   该目录属主就是 cameraserver（SELinux 上下文 oplus_algo_data_file），
+//   本库在 cameraserver 进程内读自己的数据目录天然被允许，
+//   不需要额外 sepolicy、不需要重启设备。
+//
+// 文件格式（与 pc/server.py 的 /frame.yuv 一致，小端）：
+//   [0:4]   "VCAM"
+//   [4:8]   width  u32
+//   [8:12]  height u32
+//   [12:16] format u32 = 1 (I420)
+//   [16:]   Y(w*h) + U(w/2*h/2) + V(w/2*h/2)，紧排
+//
+// 缩放策略：等比缩放 + 居中 + 黑边，绝不拉伸。
+//   QR 码被拉伸会显著降低解码成功率（实测微信的编码器比 OpenCV 严格）。
+// =====================================================================
+static const char* FRAME_PATH = "/data/misc/cameraserver/vcam_frame.i420";
+
+static bool blit_shared_frame(uint8_t* yp, size_t ystride,
+                              uint8_t* cbp, uint8_t* crp, size_t cstride, size_t chroma_step,
+                              int dstW, int dstH) {
+    if (yp == nullptr || dstW <= 0 || dstH <= 0) return false;
+
+    int fd = open(FRAME_PATH, O_RDONLY);
+    if (fd < 0) {
+        if (should_log("nofile")) LOGI("共享帧文件打不开 %s（errno=%d）", FRAME_PATH, errno);
+        return false;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 64) {
+        close(fd);
+        return false;
+    }
+    const size_t fsz = (size_t)st.st_size;
+    void* m = mmap(nullptr, fsz, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) {
+        if (should_log("mmapframe")) LOGE("共享帧 mmap 失败 errno=%d", errno);
+        return false;
+    }
+
+    bool ok = false;
+    const uint8_t* b = (const uint8_t*)m;
+    do {
+        if (memcmp(b, "VCAM", 4) != 0) {
+            if (should_log("badmagic")) LOGE("共享帧 magic 不对");
+            break;
+        }
+        uint32_t sw = 0, sh = 0, fmt = 0;
+        memcpy(&sw, b + 4, 4);
+        memcpy(&sh, b + 8, 4);
+        memcpy(&fmt, b + 12, 4);
+        if (fmt != 1 || sw < 16 || sh < 16 || sw > 4096 || sh > 4096) {
+            if (should_log("badfmt")) LOGE("共享帧参数异常 w=%u h=%u fmt=%u", sw, sh, fmt);
+            break;
+        }
+        const size_t ysz = (size_t)sw * sh;
+        const size_t csz = (size_t)(sw / 2) * (sh / 2);
+        if (fsz < 16 + ysz + csz * 2) {
+            if (should_log("shortfile")) LOGE("共享帧长度不足 %zu", fsz);
+            break;
+        }
+        const uint8_t* sy = b + 16;
+        const uint8_t* su = sy + ysz;
+        const uint8_t* sv = su + csz;
+
+        // ---- 等比缩放：按 min(dstW/sw, dstH/sh) 铺满，居中，四周黑边 ----
+        int64_t fitW = (int64_t)sw * dstH / sh;
+        int outW, outH;
+        if (fitW <= dstW) { outH = dstH; outW = (int)fitW; }
+        else { outW = dstW; outH = (int)((int64_t)sh * dstW / sw); }
+        if (outW < 2) outW = 2;
+        if (outH < 2) outH = 2;
+        const int offX = (dstW - outW) / 2;
+        const int offY = (dstH - outH) / 2;
+
+        // 整幅填黑（limited range 黑=16，色度中性=128）
+        for (int r = 0; r < dstH; ++r) {
+            memset(yp + (size_t)r * ystride, 16, (size_t)dstW);
+        }
+        if (cbp != nullptr && crp != nullptr) {
+            const int dcw = (dstW + 1) / 2;
+            const int dch = (dstH + 1) / 2;
+            for (int r = 0; r < dch; ++r) {
+                for (int c = 0; c < dcw; ++c) {
+                    const size_t di = (size_t)r * cstride + (size_t)c * chroma_step;
+                    cbp[di] = 128;
+                    crp[di] = 128;
+                }
+            }
+        }
+
+        // 亮度平面：最近邻缩放
+        for (int r = 0; r < outH; ++r) {
+            const int sr = (int)((int64_t)r * sh / outH);
+            uint8_t* drow = yp + (size_t)(offY + r) * ystride + offX;
+            const uint8_t* srow = sy + (size_t)sr * sw;
+            if ((int)sw == outW) {
+                memcpy(drow, srow, (size_t)outW);
+            } else {
+                for (int c = 0; c < outW; ++c) {
+                    drow[c] = srow[(int)((int64_t)c * sw / outW)];
+                }
+            }
+        }
+
+        // 色度平面（chroma_step 可能是 1 或 2）
+        if (cbp != nullptr && crp != nullptr) {
+            const int ocw = (outW + 1) / 2;
+            const int och = (outH + 1) / 2;
+            const int scw = (int)(sw / 2);
+            const int sch = (int)(sh / 2);
+            const int cox = offX / 2;
+            const int coy = offY / 2;
+            for (int r = 0; r < och; ++r) {
+                const int sr = (int)((int64_t)r * sch / och);
+                for (int c = 0; c < ocw; ++c) {
+                    const int sc = (int)((int64_t)c * scw / ocw);
+                    const size_t di = (size_t)(coy + r) * cstride +
+                                      (size_t)(cox + c) * chroma_step;
+                    const size_t si = (size_t)sr * scw + sc;
+                    cbp[di] = su[si];
+                    crp[di] = sv[si];
+                }
+            }
+        }
+        ok = true;
+
+        static std::atomic<uint32_t> okCount{0};
+        uint32_t n = okCount.fetch_add(1) + 1;
+        if (n == 1 || n % 120 == 0) {
+            LOGI("共享帧已贴入第 %u 帧：源 %ux%u → 目标 %dx%d（等比 %dx%d，黑边 上下%d 左右%d）",
+                 n, sw, sh, dstW, dstH, outW, outH, offY, offX);
+        }
+    } while (false);
+
+    munmap(m, fsz);
+    return ok;
+}
+
+// =====================================================================
+// 帧替换主体
+//
+// 唯一入口。任何拿不准的情况都原样返回 anwb —— 绝不返回自建对象，
+// 那是把相机管线搞坏的直接原因。
+// =====================================================================
+ANWB* paint(ANWB* anwb, void* window) {
+    if (anwb == nullptr) return anwb;
+    const int w = anwb->width;
+    const int h = anwb->height;
+    const int fmt = anwb->format;
+
+    // 字段合理性检查：布局对不上就挡下，避免写坏内存
+    if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || anwb->stride <= 0) {
+        if (should_log("badfields")) {
+            LOGE("buffer 字段不合理: w=%d h=%d stride=%d fmt=0x%x", w, h, anwb->stride, fmt);
+        }
+        return anwb;
+    }
+
+    // ---- 0x1000 原样放行 ----
+    // MTK UFBC 私有硬件压缩格式，只有 ISP 能写、显示控制器能读。
+    // 六种写入方式全部实测失败，这里什么都不做。
+    if (fmt == FMT_PRIVATE_1000) {
+        if (should_log("skip1000")) LOGI("0x1000 放行（UFBC 私有格式，不做任何处理）");
+        return anwb;
+    }
+
+    // ---- 只处理标准可锁格式 ----
+    if (fmt != FMT_YUV420_888 && fmt != FMT_NV21 && fmt != FMT_YV12_FOURCC) {
+        if (should_log("skipfmt")) {
+            LOGI("跳过不支持的格式: fmt=0x%x %dx%d stride=%d", fmt, w, h, anwb->stride);
+        }
+        return anwb;
+    }
+
+    // 流识别：尺寸/格式/消费端窗口任一变化就打印，便于排查「替换了却看不到」
+    {
+        uint64_t tuple = ((uint64_t)(uint32_t)w << 40) |
+                         ((uint64_t)(uint32_t)h << 20) |
+                         ((uint64_t)(uint32_t)fmt << 8) |
+                         ((uint64_t)(uintptr_t)window & 0xff);
+        static std::atomic<uint64_t> lastTuple{0};
+        if (lastTuple.exchange(tuple) != tuple) {
+            LOGI("发现流: %dx%d fmt=0x%x window=%p", w, h, fmt, window);
+        }
+    }
+
+    // 包一层 GraphicBuffer 再 lockYCbCr：直接用 gralloc handle 锁不方便，
+    // libui 的包装类已经把 wrap + lock 的组合摸通了。
+    void* gbStorage = mmap(nullptr, 2048, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (gbStorage == MAP_FAILED) return anwb;
+    memset(gbStorage, 0, 2048);
+
+    g_gb_ctor(gbStorage, anwb->handle, 0 /*WRAP_HANDLE*/,
+              (uint32_t)w, (uint32_t)h, fmt, USAGE_SW_RW, 1u, (uint32_t)anwb->stride);
+
+    android_ycbcr_t yc;
+    memset(&yc, 0, sizeof(yc));
+    if (g_gb_lock_yuv(gbStorage, USAGE_SW_RW, &yc) != 0 || yc.y == nullptr) {
+        if (should_log("lockfail")) LOGE("lockYCbCr 失败 fmt=0x%x %dx%d", fmt, w, h);
+        g_gb_dtor(gbStorage);
+        munmap(gbStorage, 2048);
+        return anwb;
+    }
+
+    // 贴入真实画面；拿不到共享帧才回退纯色（避免黑屏，一眼能看出链路没通）
+    uint8_t* yp = (uint8_t*)yc.y;
+    const bool blitted = blit_shared_frame(yp, yc.ystride,
+                                           (uint8_t*)yc.cb, (uint8_t*)yc.cr,
+                                           yc.cstride, yc.chroma_step, w, h);
+    if (!blitted) {
+        const uint8_t yVal = 150;   // 鲜艳绿：链路未通时的明显提示
+        for (int r = 0; r < h; ++r) {
+            memset(yp + (size_t)r * yc.ystride, yVal, (size_t)w);
+        }
+        if (yc.cb && yc.cr) {
+            const int cw = (w + 1) / 2;
+            const int ch = (h + 1) / 2;
+            uint8_t* cbp = (uint8_t*)yc.cb;
+            uint8_t* crp = (uint8_t*)yc.cr;
+            for (int r = 0; r < ch; ++r) {
+                for (int c = 0; c < cw; ++c) {
+                    cbp[(size_t)r * yc.cstride + (size_t)c * yc.chroma_step] = 44;
+                    crp[(size_t)r * yc.cstride + (size_t)c * yc.chroma_step] = 21;
+                }
+            }
+        }
+    }
+
+    g_gb_unlock(gbStorage);
+    g_gb_dtor(gbStorage);
+    munmap(gbStorage, 2048);
+    return anwb;
+}
+
+// =====================================================================
+// 钩子函数
+//
+// 三个钩子都只替换像素内容，**永远返回原缓冲区对象**。
+// =====================================================================
+void hookOut(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
+    ANWB* use = anwb;
+    if (enabled() && !g_inHook.exchange(true)) {
+        use = paint(anwb, window);
+        g_inHook.store(false);
+    }
+    if (g_orig_out) g_orig_out(thiz, window, use, fenceFd, vec);
+}
+
+void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
+    ANWB* use = anwb;
+    if (enabled() && !g_inHook.exchange(true)) {
+        use = paint(anwb, window);
+        g_inHook.store(false);
+    }
+    if (g_orig_shared) g_orig_shared(thiz, window, use, fenceFd, vec);
+}
+
+void hookPreview(void* thiz, int64_t ts, int64_t frameNumber, int colorSpace,
+                 ANWB* anwb, int fenceFd) {
+    ANWB* use = anwb;
+    if (enabled() && !g_inHook.exchange(true)) {
+        use = paint(anwb, thiz);
+        g_inHook.store(false);
+    }
+    if (g_orig_preview) g_orig_preview(thiz, ts, frameNumber, colorSpace, use, fenceFd);
+}
+
+// =====================================================================
+// 初始化
+// =====================================================================
+void* sym(void* handle, const char* name) {
+    void* p = handle ? dlsym(handle, name) : nullptr;
+    if (p == nullptr) LOGE("符号未找到: %s", name);
+    return p;
+}
+
+__attribute__((constructor)) void vcamInit() {
+    LOGI("libvcam 已加载 pid=%d", getpid());
+
+    void* hCam = dlopen("libcameraservice.so", RTLD_NOW);
+    if (hCam == nullptr) {
+        LOGE("dlopen libcameraservice 失败: %s", dlerror());
+        return;
+    }
+    void* hUi = dlopen("libui.so", RTLD_NOW);
+    if (hUi == nullptr) {
+        LOGE("dlopen libui 失败: %s", dlerror());
+        return;
+    }
+
+    g_gb_ctor     = (fn_gb_ctor)sym(hUi, SYM_GB_CTOR);
+    g_gb_dtor     = (fn_gb_dtor)sym(hUi, SYM_GB_DTOR);
+    g_gb_lock_yuv = (fn_gb_lock_yuv)sym(hUi, SYM_GB_LOCK_YUV);
+    g_gb_unlock   = (fn_gb_unlock)sym(hUi, SYM_GB_UNLOCK);
+    if (!g_gb_ctor || !g_gb_dtor || !g_gb_lock_yuv || !g_gb_unlock) {
+        LOGE("GraphicBuffer 相关符号缺失，无法替换");
+        return;
+    }
+
+    void* pOut = sym(hCam, SYM_OUT);
+    if (pOut) {
+        g_outHook.target = pOut;
+        g_outHook.replace = (void*)hookOut;
+        if (install_hook(g_outHook, "Camera3OutputStream")) {
+            g_orig_out = (fn_queue)g_outHook.trampoline;
+        }
+    }
+
+    void* pShared = sym(hCam, SYM_SHARED);
+    if (pShared) {
+        g_sharedHook.target = pShared;
+        g_sharedHook.replace = (void*)hookShared;
+        if (install_hook(g_sharedHook, "Camera3SharedOutputStream")) {
+            g_orig_shared = (fn_queue)g_sharedHook.trampoline;
+        }
+    }
+
+    void* pPreview = sym(hCam, SYM_PREVIEW);
+    if (pPreview) {
+        g_previewHook.target = pPreview;
+        g_previewHook.replace = (void*)hookPreview;
+        if (install_hook(g_previewHook, "PreviewFrameSpacer")) {
+            g_orig_preview = (fn_preview)g_previewHook.trampoline;
+        }
+    }
+
+    LOGI("开关: %s（共享帧 %s）", enabled() ? "已启用" : "未启用", FRAME_PATH);
+}
+
+}  // namespace
