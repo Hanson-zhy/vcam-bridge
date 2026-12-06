@@ -28,12 +28,26 @@ chmod 0644 "$MODPATH/system/lib64/libvcam.so"
     chmod 0644 "$MODPATH/system/vendor/lib64/libvcam_hal.so"
 chmod 0755 "$MODPATH/service.sh" "$MODPATH/post-fs-data.sh"
 
+# 手动控制脚本（bin/vcam_ctl.sh）。CI 打包时如果没把它放进 zip，
+# 这里只提示，不中断安装 —— 其余功能不依赖它。
+if [ -f "$MODPATH/bin/vcam_ctl.sh" ]; then
+    chmod 0755 "$MODPATH/bin/vcam_ctl.sh"
+else
+    ui_print "! bin/vcam_ctl.sh 未随包提供（CI 打包漏拷？），手动启停不可用"
+fi
+[ -f "$MODPATH/bin/vcam_feed.js" ] && chmod 0755 "$MODPATH/bin/vcam_feed.js"
+
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/bin/vcam_inject" 0 0 0755
 set_perm "$MODPATH/system/lib64/libvcam.so" 0 0 0644
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
+# set_perm_recursive 会把上面 chmod 过的 bin/* 重置成 0644，所以这两个要放它后面
+[ -f "$MODPATH/bin/vcam_ctl.sh" ] && set_perm "$MODPATH/bin/vcam_ctl.sh" 0 0 0755
+[ -f "$MODPATH/bin/vcam_feed.js" ] && set_perm "$MODPATH/bin/vcam_feed.js" 0 0 0755
 
 ui_print "- 安装完成，重启生效"
 ui_print "- 开机后查看注入日志："
 ui_print "    su -c 'cat /data/adb/vcam_bridge.log'"
+ui_print "- 手动启停 / 查看状态："
+ui_print "    su -c '$MODPATH/bin/vcam_ctl.sh status'"
