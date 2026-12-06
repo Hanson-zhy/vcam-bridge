@@ -13,6 +13,7 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <sys/system_properties.h>
+#include <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -658,6 +659,119 @@ static ANWB* make_replacement_buffer(int w, int h) {
     return nullptr;
 }
 
+// =====================================================================
+// 共享帧读取：把手机侧拉流器写下的 I420 帧贴进相机缓冲区
+//
+// 数据来源：/data/misc/cameraserver/vcam_frame.i420
+//   —— 该目录属主就是 cameraserver（上下文 oplus_algo_data_file），
+//      libvcam 在 cameraserver 进程内读自己的数据目录天然被 SELinux 允许，
+//      不需要额外 sepolicy、不需要重启。
+//
+// 文件格式（与 pc/server.py 的 /frame.yuv 一致，小端）：
+//   [0:4]   "VCAM"
+//   [4:8]   width  u32
+//   [8:12]  height u32
+//   [12:16] format u32 = 1 (I420)
+//   [16:]   Y 平面 (w*h) + U (w/2*h/2) + V (w/2*h/2)，紧排
+//
+// 目标缓冲区可能是 2340x1080（微信）或 1280x720（探针），源通常 640x480，
+// 用最近邻缩放——二维码不在乎插值质量。
+// =====================================================================
+static const char* FRAME_PATH = "/data/misc/cameraserver/vcam_frame.i420";
+
+/** 读取共享帧并缩放贴到目标平面。返回 true 表示成功贴入。 */
+static bool blit_shared_frame(uint8_t* yp, size_t ystride,
+                              uint8_t* cbp, uint8_t* crp, size_t cstride, size_t chroma_step,
+                              int dstW, int dstH) {
+    if (yp == nullptr || dstW <= 0 || dstH <= 0) return false;
+
+    int fd = open(FRAME_PATH, O_RDONLY);
+    if (fd < 0) {
+        if (should_log("nofile")) LOGI("共享帧文件打不开 %s（errno=%d）", FRAME_PATH, errno);
+        return false;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 64) {
+        close(fd);
+        return false;
+    }
+    const size_t fsz = (size_t)st.st_size;
+    void* m = mmap(nullptr, fsz, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) {
+        if (should_log("mmapframe")) LOGE("共享帧 mmap 失败 errno=%d", errno);
+        return false;
+    }
+
+    bool ok = false;
+    const uint8_t* b = (const uint8_t*)m;
+    do {
+        if (memcmp(b, "VCAM", 4) != 0) {
+            if (should_log("badmagic")) LOGE("共享帧 magic 不对");
+            break;
+        }
+        uint32_t sw = 0, sh = 0, fmt = 0;
+        memcpy(&sw, b + 4, 4);
+        memcpy(&sh, b + 8, 4);
+        memcpy(&fmt, b + 12, 4);
+        if (fmt != 1 || sw < 16 || sh < 16 || sw > 4096 || sh > 4096) {
+            if (should_log("badfmt")) LOGE("共享帧参数异常 w=%u h=%u fmt=%u", sw, sh, fmt);
+            break;
+        }
+        const size_t ysz = (size_t)sw * sh;
+        const size_t csz = (size_t)(sw / 2) * (sh / 2);
+        if (fsz < 16 + ysz + csz * 2) {
+            if (should_log("shortfile")) LOGE("共享帧长度不足 %zu", fsz);
+            break;
+        }
+        const uint8_t* sy = b + 16;
+        const uint8_t* su = sy + ysz;
+        const uint8_t* sv = su + csz;
+
+        // ---- 亮度平面：最近邻缩放 ----
+        for (int r = 0; r < dstH; ++r) {
+            const int sr = (int)((int64_t)r * sh / dstH);
+            uint8_t* drow = yp + (size_t)r * ystride;
+            const uint8_t* srow = sy + (size_t)sr * sw;
+            if ((int)sw == dstW) {
+                memcpy(drow, srow, (size_t)dstW);
+            } else {
+                for (int c = 0; c < dstW; ++c) {
+                    drow[c] = srow[(int)((int64_t)c * sw / dstW)];
+                }
+            }
+        }
+
+        // ---- 色度平面（注意 chroma_step：可能是 1 或 2）----
+        if (cbp != nullptr && crp != nullptr) {
+            const int dcw = (dstW + 1) / 2;
+            const int dch = (dstH + 1) / 2;
+            const int scw = (int)(sw / 2);
+            const int sch = (int)(sh / 2);
+            for (int r = 0; r < dch; ++r) {
+                const int sr = (int)((int64_t)r * sch / dch);
+                for (int c = 0; c < dcw; ++c) {
+                    const int sc = (int)((int64_t)c * scw / dcw);
+                    const size_t di = (size_t)r * cstride + (size_t)c * chroma_step;
+                    const size_t si = (size_t)sr * scw + sc;
+                    cbp[di] = su[si];
+                    crp[di] = sv[si];
+                }
+            }
+        }
+        ok = true;
+
+        static std::atomic<uint32_t> okCount{0};
+        uint32_t n = okCount.fetch_add(1) + 1;
+        if (n == 1 || n % 120 == 0) {
+            LOGI("共享帧已贴入第 %u 帧：源 %ux%u → 目标 %dx%d", n, sw, sh, dstW, dstH);
+        }
+    } while (false);
+
+    munmap(m, fsz);
+    return ok;
+}
+
 ANWB* paint(ANWB* anwb, void* window) {
     if (anwb == nullptr) return anwb;
     int w = anwb->width;
@@ -917,15 +1031,22 @@ ANWB* paint(ANWB* anwb, void* window) {
     }
 
     const uint64_t seq = g_frameSeq.fetch_add(1);
-    const uint8_t yVal = 150;  // 鲜艳绿，肉眼一眼可辨（原来 64 灰度太接近实景）
-
     uint8_t* yp = (uint8_t*)yc.y;
-    for (int r = 0; r < h; ++r) {
-        memset(yp + (size_t)r * yc.ystride, yVal, (size_t)w);
+
+    // 优先用手机侧拉流器写下的真实画面；拿不到才回退纯色（避免黑屏）
+    bool blitted = blit_shared_frame(yp, yc.ystride,
+                                     (uint8_t*)yc.cb, (uint8_t*)yc.cr,
+                                     yc.cstride, yc.chroma_step, w, h);
+
+    if (!blitted) {
+        const uint8_t yVal = 150;  // 鲜艳绿：一眼能看出「链路没通」
+        for (int r = 0; r < h; ++r) {
+            memset(yp + (size_t)r * yc.ystride, yVal, (size_t)w);
+        }
     }
 
-    // 色度置中性
-    if (yc.cb && yc.cr) {
+    // 色度置中性（共享帧成功时已被覆盖）
+    if (!blitted && yc.cb && yc.cr) {
         const int cw = (w + 1) / 2;
         const int ch = (h + 1) / 2;
         uint8_t* cbp = (uint8_t*)yc.cb;
