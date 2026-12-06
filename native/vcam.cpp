@@ -1167,6 +1167,15 @@ void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     if (g_orig_shared) g_orig_shared(thiz, window, use, fenceFd, vec);
 }
 
+/** 单个钩子开关：persist.vcam.hook.<name>=0 可关闭（默认开）。 */
+static bool hook_enabled(const char* name) {
+    char key[64];
+    snprintf(key, sizeof(key), "persist.vcam.hook.%s", name);
+    char v[PROP_VALUE_MAX] = {0};
+    if (__system_property_get(key, v) > 0) return v[0] != '0';
+    return true;
+}
+
 /** persist.vcam.verbose=1 时打印每次调用的细节日志（排查用）。 */
 static bool verbose_enabled() {
     static std::atomic<int> cached{-1};
@@ -1555,7 +1564,7 @@ __attribute__((constructor)) void vcamInit() {
 
     void* pOut = sym(hCam, SYM_OUT);
     if (pOut) {
-        g_outHook.target = pOut;
+        g_outHook.target = hook_enabled("out") ? pOut : nullptr;
         g_outHook.replace = (void*)hookOut;
         if (install_hook(g_outHook, "Camera3OutputStream")) {
             g_orig_out = (fn_queue)g_outHook.trampoline;
@@ -1564,7 +1573,7 @@ __attribute__((constructor)) void vcamInit() {
 
     void* pShared = sym(hCam, SYM_SHARED);
     if (pShared) {
-        g_sharedHook.target = pShared;
+        g_sharedHook.target = hook_enabled("shared") ? pShared : nullptr;
         g_sharedHook.replace = (void*)hookShared;
         if (install_hook(g_sharedHook, "Camera3SharedOutputStream")) {
             g_orig_shared = (fn_queue)g_sharedHook.trampoline;
@@ -1573,7 +1582,7 @@ __attribute__((constructor)) void vcamInit() {
 
     void* pPreview = sym(hCam, SYM_PREVIEW);
     if (pPreview) {
-        g_previewHook.target = pPreview;
+        g_previewHook.target = hook_enabled("preview") ? pPreview : nullptr;
         g_previewHook.replace = (void*)hookPreview;
         if (install_hook(g_previewHook, "PreviewFrameSpacer")) {
             g_orig_preview = (fn_preview)g_previewHook.trampoline;
