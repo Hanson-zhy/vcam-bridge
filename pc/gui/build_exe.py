@@ -30,7 +30,7 @@ def main():
         "--hidden-import", "PySide2.QtWidgets",
         os.path.join(HERE, "main.py"),
     ]
-    print("执行：", " ".join(args))
+    print("running:", " ".join(args))
     raise SystemExit(subprocess.call(args, cwd=HERE))
 
 

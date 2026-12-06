@@ -24,12 +24,16 @@ jobs:
 
       - name: Install deps
         working-directory: pc/gui
+        env:
+          PYTHONIOENCODING: utf-8
         run: |
           python -m pip install --upgrade pip
           python -m pip install PySide2==5.15.2.1 numpy mss pyinstaller==5.13.2
 
       - name: Build EXE
         working-directory: pc/gui
+        env:
+          PYTHONIOENCODING: utf-8
         run: python build_exe.py
 
       - name: Verify artifact
