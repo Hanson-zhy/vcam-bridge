@@ -1365,6 +1365,19 @@ void hookHAL(void* states, const void* result) {
                 int pr = range_probe(r0->outputBuffers, sizeof(CallbackStreamBuffer), &ss, &ee, pm);
                 LOGI("回调诊断: outBufs=%p 探测=%d 段=[%llx-%llx] perms=%s",
                      r0->outputBuffers, pr, ss, ee, pm);
+                // 怀疑是 TBI（Top-Byte Ignore）标记指针：剥掉最高字节再试
+                {
+                    uintptr_t raw = (uintptr_t)r0->outputBuffers;
+                    uintptr_t stripped = raw & 0x00FFFFFFFFFFFFFFULL;
+                    unsigned long long s2 = 0, e2 = 0;
+                    char p2[8] = {0};
+                    int pr2 = range_probe((const void*)stripped, sizeof(CallbackStreamBuffer), &s2, &e2, p2);
+                    LOGI("回调诊断: 剥掉高字节=%p 探测=%d 段=[%llx-%llx] perms=%s",
+                         (void*)stripped, pr2, s2, e2, p2);
+                    if (pr2 == 1 && pr == 0) {
+                        LOGI("回调诊断: ★ TBI 标记指针已确认，后续用剥离后的地址");
+                    }
+                }
                 // maps 本身是否读全了：统计行数 + 覆盖的最高地址
                 {
                     FILE* mf = fopen("/proc/self/maps", "r");
