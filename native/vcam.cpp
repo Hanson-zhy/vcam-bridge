@@ -509,9 +509,23 @@ static bool blit_shared_frame(uint8_t* yp, size_t ystride,
 
         static std::atomic<uint32_t> okCount{0};
         uint32_t n = okCount.fetch_add(1) + 1;
-        if (n == 1 || n % 120 == 0) {
-            LOGI("共享帧已贴入第 %u 帧：源 %ux%u → 目标 %dx%d（等比 %dx%d，黑边 上下%d 左右%d）",
-                 n, sw, sh, dstW, dstH, outW, outH, offY, offX);
+
+        // 每路流（按目标尺寸区分）各自记一次首帧。
+        // 目的：把「日志」和「画面」对齐 —— 看到「本路流首帧」就说明这一路确实被写过。
+        // paint() 由 g_inHook 串行化，这里不需要额外加锁。
+        static uint64_t seenKeys[8] = {0};
+        static uint32_t seenCount = 0;
+        const uint64_t key = ((uint64_t)(uint32_t)dstW << 32) | (uint32_t)dstH;
+        bool found = false;
+        for (uint32_t i = 0; i < seenCount; ++i) {
+            if (seenKeys[i] == key) { found = true; break; }
+        }
+        if (!found && seenCount < 8) {
+            seenKeys[seenCount++] = key;
+            LOGI("本路流首帧已贴入：全局第 %u 帧，目标 %dx%d（源 %ux%u，等比 %dx%d，黑边 上下%d 左右%d）",
+                 n, dstW, dstH, sw, sh, outW, outH, offY, offX);
+        } else if (n % 120 == 0) {
+            LOGI("共享帧已贴入第 %u 帧：源 %ux%u → 目标 %dx%d", n, sw, sh, dstW, dstH);
         }
     } while (false);
 
