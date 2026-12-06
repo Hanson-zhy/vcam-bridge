@@ -812,7 +812,28 @@ static bool read_camera_id(const void* states, char* out, size_t outSz) {
     if (!range_is_readable(states, sizeof(void*))) return false;
 
     const void* strObj = *(const void* const*)states;   // 引用 → std::string 对象地址
-    if (strObj == nullptr || !range_is_readable(strObj, 24)) return false;
+    if (strObj == nullptr || !range_is_readable(strObj, 24)) {
+        if (verbose_enabled()) LOGE("cameraId: states=%p strObj=%p 不可读", states, strObj);
+        return false;
+    }
+
+    if (verbose_enabled()) {
+        static std::atomic<int> dumped{0};
+        if (dumped.fetch_add(1) < 3) {
+            const uint8_t* d = (const uint8_t*)strObj;
+            LOGI("cameraId dump: states[0..7]=%016llx strObj=%p",
+                 (unsigned long long)(*(const uint64_t*)states), strObj);
+            LOGI("cameraId dump: str[0..7]  = %02x %02x %02x %02x %02x %02x %02x %02x",
+                 d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+            LOGI("cameraId dump: str[8..15] = %02x %02x %02x %02x %02x %02x %02x %02x",
+                 d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]);
+            LOGI("cameraId dump: str[16..23]= %02x %02x %02x %02x %02x %02x %02x %02x  (cap&1=%d)",
+                 d[16], d[17], d[18], d[19], d[20], d[21], d[22], d[23],
+                 (int)((*(const size_t*)(d + 16)) & 1u));
+            LOGI("cameraId dump: 按短串读 len=%u 数据='%.*s'",
+                 (unsigned)(d[0] >> 1), (int)(d[0] >> 1), (const char*)(d + 1));
+        }
+    }
 
     const uint8_t* q = (const uint8_t*)strObj;
     const size_t cap = *(const size_t*)(q + 16);
