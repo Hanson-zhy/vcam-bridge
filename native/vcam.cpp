@@ -1332,26 +1332,15 @@ void hookHAL(void* states, const void* result) {
                        range_is_readable(r0->outputBuffers, sizeof(CallbackStreamBuffer));
             LOGI("回调诊断: outBufs可读=%d (需要 %zu 字节 struct=%zu)",
                  ok2 ? 1 : 0, sizeof(CallbackStreamBuffer), sizeof(CallbackStreamBuffer));
-            if (!ok2 && r0->outputBuffers != nullptr) {
-                // 把该地址在 maps 里的实际行打出来：是不可读，还是压根没命中
-                FILE* mf = fopen("/proc/self/maps", "r");
-                if (mf != nullptr) {
-                    char ln[1024];
-                    uintptr_t want = (uintptr_t)r0->outputBuffers;
-                    while (fgets(ln, sizeof(ln), mf)) {
-                        unsigned long long s = 0, e = 0;
-                        char perms[8] = {0};
-                        if (sscanf(ln, "%llx-%llx %7s", &s, &e, perms) != 3) continue;
-                        if (s <= want && want < e) {
-                            LOGI("回调诊断: 该地址属于 [%llx-%llx] perms=%s → %s",
-                                 s, e, perms,
-                                 strchr(perms, 'r') ? "可读" : "不可读（缺 r 位）");
-                            break;
-                        }
-                        if (s > want) { LOGI("回调诊断: 该地址不在任何已映射区间内"); break; }
-                    }
-                    fclose(mf);
-                }
+            if (!ok2) {
+                // 字段偏移可能不对：把结构体原始 96 字节打出来，人工核对
+                const uint32_t* w = (const uint32_t*)result;
+                LOGI("回调诊断 raw[0..7] : %08x %08x %08x %08x  %08x %08x %08x %08x",
+                     w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+                LOGI("回调诊断 raw[8..15]: %08x %08x %08x %08x  %08x %08x %08x %08x",
+                     w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15]);
+                LOGI("回调诊断 raw[16..23]: %08x %08x %08x %08x  %08x %08x %08x %08x",
+                     w[16], w[17], w[18], w[19], w[20], w[21], w[22], w[23]);
             }
             if (ok2) {
                 const CallbackStreamBuffer* sb0 = &r0->outputBuffers[0];
