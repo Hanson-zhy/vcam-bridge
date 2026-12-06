@@ -63,9 +63,9 @@ def render_frame() -> bytes:
     d = ImageDraw.Draw(img)
 
     # 二维码居中偏左
-    qs = min(300, H * 5 // 8)
+    qs = min(H - 40, W * 6 // 10)   # 尽量大：二维码越大越好扫
     q = QR.resize((qs, qs), Image.NEAREST)
-    img.paste(q, (40, (H - qs) // 2))
+    img.paste(q, (20, (H - qs) // 2))
 
     # 右侧文字
     try:
@@ -76,7 +76,7 @@ def render_frame() -> bytes:
         small = font
 
     t = time.time()
-    x0 = 40 + qs + 40
+    x0 = 20 + qs + 20
     d.text((x0, 120), "VCam Bridge", fill=(120, 255, 160), font=font)
     d.text((x0, 190), "test frame source", fill=(200, 200, 200), font=small)
     label = f"qr: {QR_LABEL}" if QR_LABEL else f"nonce: {NONCE}"
@@ -85,8 +85,8 @@ def render_frame() -> bytes:
     d.text((x0, 370), f"t={t % 1000:.3f}", fill=(140, 160, 200), font=small)
 
     # 移动方块：每帧位置都在变，一眼看出是活的
-    px = int((t * 160) % (W - 80))
-    d.rectangle([px, H - 80, px + 60, H - 20], fill=(255, 90, 60))
+    px = int((t * 90) % (W - 40))
+    d.rectangle([px, H - 16, px + 22, H - 4], fill=(255, 90, 60))   # 心跳条：小，不挡二维码
 
     # RGB → I420
     ycbcr = img.convert("YCbCr")
@@ -123,6 +123,21 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if self.path.startswith("/stream.yuv"):
+            # 单连接持续推流：省掉每帧一次 TCP 握手（DERP 中继下握手约 1.5s）
+            # 每帧 = 16 字节头("VCAM"|w|h|1) + I420 数据
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                while True:
+                    data = current()
+                    self.wfile.write(data)
+                    self.wfile.flush()
+                    time.sleep(0.02)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
         if self.path.startswith("/status"):
             body = f'{{"nonce":"{NONCE}","size":"{W}x{H}","liveness":"moving box"}}\n'.encode()
             self.send_response(200)
