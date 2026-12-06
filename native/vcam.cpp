@@ -728,31 +728,64 @@ static bool blit_shared_frame(uint8_t* yp, size_t ystride,
         const uint8_t* su = sy + ysz;
         const uint8_t* sv = su + csz;
 
-        // ---- 亮度平面：最近邻缩放 ----
+        // ---- 等比缩放 + 居中 + 黑边（绝不拉伸）----
+        //
+        // 之前是硬拉伸到目标尺寸：640x480 → 2340x1080 横向放大 1.63 倍，
+        // 二维码变成长方形，微信的解码器就扫不出来（OpenCV 扛得住，
+        // 微信扛不住）。这里改成等比缩放，多出来的地方填黑。
+        int64_t fitW = (int64_t)sw * dstH / sh;      // 按高度铺满时的宽度
+        int outW, outH;
+        if (fitW <= dstW) { outH = dstH; outW = (int)fitW; }
+        else { outW = dstW; outH = (int)((int64_t)sh * dstW / sw); }
+        if (outW < 2) outW = 2;
+        if (outH < 2) outH = 2;
+        const int offX = (dstW - outW) / 2;
+        const int offY = (dstH - outH) / 2;
+
+        // 先整幅填黑（limited range 的黑是 16；色度中性是 128）
         for (int r = 0; r < dstH; ++r) {
-            const int sr = (int)((int64_t)r * sh / dstH);
-            uint8_t* drow = yp + (size_t)r * ystride;
+            memset(yp + (size_t)r * ystride, 16, (size_t)dstW);
+        }
+        if (cbp != nullptr && crp != nullptr) {
+            const int dcw = (dstW + 1) / 2;
+            const int dch = (dstH + 1) / 2;
+            for (int r = 0; r < dch; ++r) {
+                for (int c = 0; c < dcw; ++c) {
+                    const size_t di = (size_t)r * cstride + (size_t)c * chroma_step;
+                    cbp[di] = 128;
+                    crp[di] = 128;
+                }
+            }
+        }
+
+        // ---- 亮度平面：等比缩放进中间的矩形 ----
+        for (int r = 0; r < outH; ++r) {
+            const int sr = (int)((int64_t)r * sh / outH);
+            uint8_t* drow = yp + (size_t)(offY + r) * ystride + offX;
             const uint8_t* srow = sy + (size_t)sr * sw;
-            if ((int)sw == dstW) {
-                memcpy(drow, srow, (size_t)dstW);
+            if ((int)sw == outW) {
+                memcpy(drow, srow, (size_t)outW);
             } else {
-                for (int c = 0; c < dstW; ++c) {
-                    drow[c] = srow[(int)((int64_t)c * sw / dstW)];
+                for (int c = 0; c < outW; ++c) {
+                    drow[c] = srow[(int)((int64_t)c * sw / outW)];
                 }
             }
         }
 
         // ---- 色度平面（注意 chroma_step：可能是 1 或 2）----
         if (cbp != nullptr && crp != nullptr) {
-            const int dcw = (dstW + 1) / 2;
-            const int dch = (dstH + 1) / 2;
+            const int ocw = (outW + 1) / 2;
+            const int och = (outH + 1) / 2;
             const int scw = (int)(sw / 2);
             const int sch = (int)(sh / 2);
-            for (int r = 0; r < dch; ++r) {
-                const int sr = (int)((int64_t)r * sch / dch);
-                for (int c = 0; c < dcw; ++c) {
-                    const int sc = (int)((int64_t)c * scw / dcw);
-                    const size_t di = (size_t)r * cstride + (size_t)c * chroma_step;
+            const int cox = offX / 2;
+            const int coy = offY / 2;
+            for (int r = 0; r < och; ++r) {
+                const int sr = (int)((int64_t)r * sch / och);
+                for (int c = 0; c < ocw; ++c) {
+                    const int sc = (int)((int64_t)c * scw / ocw);
+                    const size_t di = (size_t)(coy + r) * cstride +
+                                      (size_t)(cox + c) * chroma_step;
                     const size_t si = (size_t)sr * scw + sc;
                     cbp[di] = su[si];
                     crp[di] = sv[si];
@@ -764,7 +797,8 @@ static bool blit_shared_frame(uint8_t* yp, size_t ystride,
         static std::atomic<uint32_t> okCount{0};
         uint32_t n = okCount.fetch_add(1) + 1;
         if (n == 1 || n % 120 == 0) {
-            LOGI("共享帧已贴入第 %u 帧：源 %ux%u → 目标 %dx%d", n, sw, sh, dstW, dstH);
+            LOGI("共享帧已贴入第 %u 帧：源 %ux%u → 目标 %dx%d（等比 %dx%d，黑边 上下%d 左右%d）",
+                 n, sw, sh, dstW, dstH, outW, outH, offY, offX);
         }
     } while (false);
 
