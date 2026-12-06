@@ -1381,7 +1381,21 @@ void hookHAL(void* states, const void* result) {
         }
     }
 
-    // ---- 回调层写像素：遍历本帧的所有输出缓冲区 ----
+    // ---- 回调层写像素 ----
+    //
+    // 默认关闭：实测开启后每帧在回调线程上做「读共享文件 + 缩放 2340x1080」，
+    // 会拖慢相机管线，导致 CameraX 的 ImageAnalysis 用例超时被丢弃
+    // （微信扫码正是 CameraX Preview + ImageAnalysis，分析流 0x23 就消失了）。
+    // 流层 hook 已经覆盖同一批 buffer，这里不再重复劳动。
+    static const bool cbPaint = []() {
+        char b[PROP_VALUE_MAX] = {0};
+        return __system_property_get("persist.vcam.cbpaint", b) > 0 && b[0] == '1';
+    }();
+    if (!cbPaint) {
+        if (g_orig_hal) g_orig_hal(states, result);
+        return;
+    }
+
     //
     // 注意：cameraservice 传进来的指针是 TBI 标记指针（高字节是 tag），
     // 必须先剥掉才能判断映射、才能解引用。
