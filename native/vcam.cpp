@@ -991,13 +991,18 @@ void hookHAL(void* states, const void* result) {
         const CallbackCaptureResult* rr = (const CallbackCaptureResult*)untag_ptr(result);
         if (rr != nullptr && range_is_readable(rr, sizeof(CallbackCaptureResult))) {
             void* meta = (void*)untag_ptr(rr->metadata);
+            static std::atomic<uint32_t> total{0}, withMeta{0};
+            const uint32_t tot = total.fetch_add(1) + 1;
             if (meta != nullptr) {
+                const uint32_t wm = withMeta.fetch_add(1) + 1;
                 strip_face_metadata(meta);
-                static std::atomic<uint32_t> done{0};
-                if (done.fetch_add(1) == 0) {
-                    LOGI("人脸元数据剥离已生效（metadata=%p api=%d/%d），画面与检测结果将保持一致",
-                         meta, g_find_entry ? 1 : 0, g_update_entry ? 1 : 0);
+                if (wm == 1) {
+                    LOGI("人脸元数据剥离已生效（metadata=%p api=%d/%d）", meta,
+                         g_find_entry ? 1 : 0, g_update_entry ? 1 : 0);
                 }
+            }
+            if (tot % 200 == 0) {
+                LOGI("结果统计: 共 %u 次，其中带元数据 %u 次", tot, withMeta.load());
             }
         }
     }
