@@ -1329,10 +1329,13 @@ void hookHAL(void* states, const void* result) {
     static std::atomic<uint64_t> calls{0};
     uint64_t n = calls.fetch_add(1) + 1;
 
-    // 每 500 次报一次存活，确认这一层确实被调用到
-    if (n % 500 == 0) {
+    // 每 100 次报一次存活，确认这一层确实被调用到、频率多少
+    if (n % 100 == 0) {
         LOGI("HAL 回调计数: %llu（states=%p result=%p）",
              (unsigned long long)n, states, result);
+    }
+    if (n <= 3) {
+        LOGI("HAL 回调入口#%llu: result=%p", (unsigned long long)n, result);
     }
 
     // 原始字探测：只读 result 自身指向的内存，绝不跟随其中的任何指针
