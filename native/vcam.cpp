@@ -461,13 +461,13 @@ static Orient read_orient(const char* camId) {
  * 手机相机应当**恢复成真实画面**，而不是继续显示最后一帧、更不是回退成纯色。
  *
  * 判定依据是文件 mtime：
- *   now - mtime > persist.vcam.stale（默认 10 秒）→ 视为已停止
+ *   now - mtime > persist.vcam.stale（默认 5 秒）→ 视为已停止
  */
 static bool frame_is_stale() {
     struct stat st;
     if (stat(FRAME_PATH, &st) != 0) return true;
 
-    int stale_sec = 10;
+    int stale_sec = 5;
     char b[PROP_VALUE_MAX] = {0};
     if (__system_property_get("persist.vcam.stale", b) > 0) {
         int v = atoi(b);
