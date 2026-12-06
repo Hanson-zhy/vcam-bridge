@@ -842,8 +842,12 @@ struct CameraMetadataEntryLocal {
 
 typedef int (*fn_find_entry)(const void*, uint32_t, CameraMetadataEntryLocal*);
 typedef int (*fn_update_entry)(void*, size_t, const void*, size_t);
+typedef void* (*fn_clone_meta)(const void*);
+typedef void  (*fn_free_meta)(void*);
 static fn_find_entry   g_find_entry   = nullptr;
 static fn_update_entry g_update_entry = nullptr;
+static fn_clone_meta   g_clone_meta   = nullptr;
+static fn_free_meta    g_free_meta    = nullptr;
 
 /**
  * 把本帧结果里的人脸元数据清空。
@@ -986,29 +990,40 @@ void hookHAL(void* states, const void* result) {
         g_inHook.store(false);
     }
 
-    // 像素已被替换时，同步清掉这一帧的人脸检测结果，避免画面与人脸框对不上
-    if (enabled() && result != nullptr) {
-        const CallbackCaptureResult* rr = (const CallbackCaptureResult*)untag_ptr(result);
+    // 像素已被替换时，同步清掉这一帧的人脸检测结果，避免画面与人脸框对不上。
+    //
+    // 关键：**不能原地改** HAL 传来的元数据 —— 实测那样会 SIGSEGV，
+    // 因为那块内存对我们不可写。正确做法是 clone 一份可写副本，
+    // 改副本，把结果结构里的指针换掉，调用完再释放。
+    void* clonedMeta = nullptr;
+    if (enabled() && result != nullptr && g_clone_meta != nullptr && g_free_meta != nullptr) {
+        CallbackCaptureResult* rr = (CallbackCaptureResult*)untag_ptr(result);
         if (rr != nullptr && range_is_readable(rr, sizeof(CallbackCaptureResult))) {
-            void* meta = (void*)untag_ptr(rr->metadata);
+            void* origMeta = (void*)untag_ptr(rr->metadata);
             static std::atomic<uint32_t> total{0}, withMeta{0};
             const uint32_t tot = total.fetch_add(1) + 1;
-            if (meta != nullptr) {
-                const uint32_t wm = withMeta.fetch_add(1) + 1;
-                strip_face_metadata(meta);
-                if (wm == 1) {
-                    LOGI("人脸元数据剥离已生效（metadata=%p api=%d/%d）", meta,
-                         g_find_entry ? 1 : 0, g_update_entry ? 1 : 0);
+            if (origMeta != nullptr) {
+                void* copy = g_clone_meta(origMeta);
+                if (copy != nullptr) {
+                    strip_face_metadata(copy);
+                    rr->metadata = copy;      // 换成改过的副本
+                    clonedMeta = copy;
+                    const uint32_t wm = withMeta.fetch_add(1) + 1;
+                    if (wm == 1) {
+                        LOGI("人脸元数据剥离已生效（clone=%p，原始不被修改）", copy);
+                    }
                 }
             }
-            if (tot == 1 || tot % 30 == 0) {
-                LOGI("结果统计: 共 %u 次，带元数据 %u 次（本帧 metadata=%p numOut=%u）",
-                     tot, withMeta.load(), meta, rr->numOutputBuffers);
+            if (tot == 1 || tot % 60 == 0) {
+                LOGI("结果统计: 共 %u 次，带元数据 %u 次", tot, withMeta.load());
             }
         }
     }
 
     if (g_orig_hal) g_orig_hal(states, result);
+
+    // 调用结束后释放副本（原函数已同步消费完元数据）
+    if (clonedMeta != nullptr) g_free_meta(clonedMeta);
 }
 
 // =====================================================================
@@ -1126,6 +1141,8 @@ __attribute__((constructor)) void vcamInit() {
     if (hMeta != nullptr) {
         g_find_entry   = (fn_find_entry)dlsym(hMeta, "find_camera_metadata_entry");
         g_update_entry = (fn_update_entry)dlsym(hMeta, "update_camera_metadata_entry");
+        g_clone_meta   = (fn_clone_meta)dlsym(hMeta, "clone_camera_metadata");
+        g_free_meta    = (fn_free_meta)dlsym(hMeta, "free_camera_metadata");
     }
     if (g_find_entry == nullptr || g_update_entry == nullptr) {
         LOGE("camera_metadata API 不可用，人脸元数据将原样透传");
