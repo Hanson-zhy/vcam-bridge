@@ -39,6 +39,22 @@ def make_qr_image() -> Image.Image:
 
 
 QR = make_qr_image()
+QR_LABEL = ""          # 用 --qr 指定图片时，这里显示文件名，避免和随机 nonce 混淆
+
+
+def load_qr(path: str | None) -> None:
+    """用指定图片当二维码（比赛现场用真实二维码时更直观）。"""
+    global QR, QR_LABEL
+    if not path:
+        return
+    im = Image.open(path).convert("RGB")
+    # 统一成正方形白底，避免原图带透明或非正方形
+    side = max(im.size)
+    canvas = Image.new("RGB", (side, side), (255, 255, 255))
+    canvas.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
+    QR = canvas
+    QR_LABEL = path.rsplit("/", 1)[-1]
+    print(f"已加载指定二维码：{path}  {im.size}")
 
 
 def render_frame() -> bytes:
@@ -63,7 +79,8 @@ def render_frame() -> bytes:
     x0 = 40 + qs + 40
     d.text((x0, 120), "VCam Bridge", fill=(120, 255, 160), font=font)
     d.text((x0, 190), "test frame source", fill=(200, 200, 200), font=small)
-    d.text((x0, 250), f"nonce: {NONCE}", fill=(255, 220, 120), font=small)
+    label = f"qr: {QR_LABEL}" if QR_LABEL else f"nonce: {NONCE}"
+    d.text((x0, 250), label, fill=(255, 220, 120), font=small)
     d.text((x0, 300), time.strftime("%H:%M:%S"), fill=(255, 255, 255), font=font)
     d.text((x0, 370), f"t={t % 1000:.3f}", fill=(140, 160, 200), font=small)
 
@@ -124,10 +141,12 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--w", type=int, default=W)
     ap.add_argument("--h", type=int, default=H)
+    ap.add_argument("--qr", type=str, default="", help="用指定图片作为二维码")
     ap.add_argument("--host", default="0.0.0.0")
     args = ap.parse_args()
 
     W, H = args.w // 2 * 2, args.h // 2 * 2      # I420 要求偶数
+    load_qr(args.qr or None)
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"测试帧源已启动 http://{args.host}:{args.port}/frame.yuv  {W}x{H}  nonce={NONCE}")
     print("按 Ctrl-C 停止")
