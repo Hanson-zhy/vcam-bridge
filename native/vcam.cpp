@@ -855,6 +855,19 @@ ANWB* paint(ANWB* anwb, void* window) {
         return anwb;
     }
 
+    // ---- 0x1000 直接放行 ----
+    //
+    // 这是 MTK 的 UFBC 私有硬件压缩格式：lockYCbCr / lock / mmap(fd) /
+    // 伪装 format / 自建 buffer 替换 / EGL 渲染 —— 六种方式全部实测失败，
+    // 只有 ISP 能写、显示控制器能读。
+    //
+    // 这里必须**什么都不做**：早期版本在这条路径上跑过 EGL 建上下文、
+    // 分配替代缓冲区、诊断 dump 等实验，会干扰相机管线，导致 App 的预览变黑。
+    if (fmt == FMT_PRIVATE_1000) {
+        if (should_log("skip1000")) LOGI("0x1000 放行（UFBC 私有格式，不做任何处理）");
+        return anwb;
+    }
+
     // 识别每一路流：尺寸/格式/消费端窗口任一变化就打印，便于排查「替换了却看不到」
     {
         uint64_t tuple = ((uint64_t)(uint32_t)w << 40) |
