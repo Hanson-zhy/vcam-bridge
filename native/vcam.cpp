@@ -1167,6 +1167,18 @@ void hookShared(void* thiz, void* window, ANWB* anwb, int fenceFd, void* vec) {
     if (g_orig_shared) g_orig_shared(thiz, window, use, fenceFd, vec);
 }
 
+/** persist.vcam.verbose=1 时打印每次调用的细节日志（排查用）。 */
+static bool verbose_enabled() {
+    static std::atomic<int> cached{-1};
+    int v = cached.load();
+    if (v < 0) {
+        char b[PROP_VALUE_MAX] = {0};
+        v = (__system_property_get("persist.vcam.verbose", b) > 0 && b[0] == '1') ? 1 : 0;
+        cached.store(v);
+    }
+    return v == 1;
+}
+
 static bool noafbc_enabled() {
     char v[PROP_VALUE_MAX] = {0};
     return __system_property_get("persist.vcam.noafbc", v) > 0 && v[0] == '1';
@@ -1296,20 +1308,21 @@ static void paint_one_buffer_at_callback(const void* handlePtr, const CallbackSt
     int w = 0, hgt = 0, fmt = 0, stride = 0;
     const native_handle_local* h = (const native_handle_local*)handlePtr;
     bool dimsOk = handle_dims(h, &w, &hgt, &fmt, &stride);
-    {
-        static std::atomic<int> dbg{0};
-        if (dbg.fetch_add(1) < 5) {
-            LOGI("回调写像素: dimsOk=%d w=%d h=%d fmt=0x%x stride=%d numFds=%d numInts=%d",
-                 dimsOk ? 1 : 0, w, hgt, fmt, stride,
-                 h ? h->numFds : -1, h ? h->numInts : -1);
-            if (h && h->numInts >= 8) {
-                const int* ints = (const int*)(h->data + h->numFds);
-                LOGI("回调写像素: ints[0..7]=%d %d %d %d %d %d %d %d",
-                     ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7]);
+    if (!dimsOk) {
+        if (verbose_enabled()) {
+            static std::atomic<int> dbg{0};
+            if (dbg.fetch_add(1) < 5) {
+                LOGE("回调写像素: 尺寸解析失败 numFds=%d numInts=%d",
+                     h ? h->numFds : -1, h ? h->numInts : -1);
+                if (h && h->numInts >= 8) {
+                    const int* ints = (const int*)(h->data + h->numFds);
+                    LOGI("回调写像素: ints[0..7]=%d %d %d %d %d %d %d %d",
+                         ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7]);
+                }
             }
         }
+        return;
     }
-    if (!dimsOk) return;
 
     // 排除 0x1000：ARM gralloc 格式表里没有该格式，lock 必然 ENOSYS。
     // 不做任何尝试，直接跳过（不影响其他流）。
@@ -1336,20 +1349,19 @@ static void paint_one_buffer_at_callback(const void* handlePtr, const CallbackSt
 
     static std::atomic<uint32_t> cnt{0};
     uint32_t n = cnt.fetch_add(1) + 1;
-    if (n % 60 == 0) LOGI("回调层已处理第 %u 帧 %dx%d fmt=0x%x", n, w, hgt, fmt);
+    if (n % 120 == 0) LOGI("回调层已处理第 %u 帧 %dx%d fmt=0x%x", n, w, hgt, fmt);
 }
 
 void hookHAL(void* states, const void* result) {
     static std::atomic<uint64_t> calls{0};
     uint64_t n = calls.fetch_add(1) + 1;
 
-    // 每 100 次报一次存活，确认这一层确实被调用到、频率多少
-    if (n % 100 == 0) {
-        LOGI("HAL 回调计数: %llu（states=%p result=%p）",
+    // 计数日志：默认每 500 次一条（活着即可）；verbose 时每次调用都打
+    if (verbose_enabled()) {
+        LOGI("HAL 回调#%llu: states=%p result=%p",
              (unsigned long long)n, states, result);
-    }
-    if (n <= 3) {
-        LOGI("HAL 回调入口#%llu: result=%p", (unsigned long long)n, result);
+    } else if (n % 500 == 0) {
+        LOGI("HAL 回调计数: %llu", (unsigned long long)n);
     }
 
     // 原始字探测：只读 result 自身指向的内存，绝不跟随其中的任何指针
@@ -1378,19 +1390,14 @@ void hookHAL(void* states, const void* result) {
         const uint32_t cnt = r->numOutputBuffers;
         const CallbackStreamBuffer* bufs =
             (const CallbackStreamBuffer*)untag_ptr(r->outputBuffers);
-        if (n <= 3) {
-            LOGI("回调遍历#%llu: cnt=%u bufs(剥标签后)=%p 可读=%d",
+        if (verbose_enabled() && n <= 3) {
+            LOGI("回调遍历#%llu: cnt=%u bufs=%p 可读=%d",
                  (unsigned long long)n, cnt, bufs,
                  (bufs && range_is_readable(bufs, cnt ? cnt * sizeof(CallbackStreamBuffer) : 1)) ? 1 : 0);
         }
         if (cnt > 0 && cnt <= 8 && bufs != nullptr &&
             range_is_readable(bufs, cnt * sizeof(CallbackStreamBuffer))) {
-            if (n <= 3) {
-                const CallbackStreamBuffer& z = bufs[0];
-                LOGI("回调遍历#%llu: sb0.buffer=%p 剥标签=%p 是handle=%d",
-                     (unsigned long long)n, z.buffer, untag_ptr(z.buffer),
-                     looks_like_handle(untag_ptr(z.buffer)) ? 1 : 0);
-            }
+
             for (uint32_t i = 0; i < cnt; i++) {
                 const CallbackStreamBuffer& sb = bufs[i];
                 const void* hk = untag_ptr(sb.buffer);
@@ -1399,21 +1406,7 @@ void hookHAL(void* states, const void* result) {
                     range_is_readable(hk, sizeof(void*))) {
                     hk = untag_ptr(*(const void* const*)hk);
                 }
-                if (n <= 3) {
-                    const native_handle_local* hh =
-                        looks_like_handle(hk) ? (const native_handle_local*)hk : nullptr;
-                    if (hh != nullptr) {
-                        LOGI("回调遍历#%llu: 解开得 handle ver=%d numFds=%d numInts=%d",
-                             (unsigned long long)n, hh->version, hh->numFds, hh->numInts);
-                    } else {
-                        LOGI("回调遍历#%llu: 仍不是 handle（%p），前 4 字=%08x %08x %08x %08x",
-                             (unsigned long long)n, hk,
-                             range_is_readable(hk, 16) ? ((const uint32_t*)hk)[0] : 0,
-                             range_is_readable(hk, 16) ? ((const uint32_t*)hk)[1] : 0,
-                             range_is_readable(hk, 16) ? ((const uint32_t*)hk)[2] : 0,
-                             range_is_readable(hk, 16) ? ((const uint32_t*)hk)[3] : 0);
-                    }
-                }
+
                 if (looks_like_handle(hk)) {
                     paint_one_buffer_at_callback(hk, sb);
                 }
