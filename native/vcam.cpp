@@ -805,6 +805,77 @@ static void paint_one_buffer_at_callback(const void* handlePtr, const CallbackSt
     }
 }
 
+// ---------------------------------------------------------------- 人脸元数据
+//
+// 我们在下游替换了像素，但人脸/人体检测是在厂商 HAL 里完成的（上游），
+// 检测结果以 metadata 形式往下传。若不处理，App 会收到
+// 「我们的画面 + 真实世界的人脸框」，两者对不上。
+//
+// 这里在交出结果前把与人脸相关的几项元数据清空。
+// tag 值取自本机 dumpsys media.camera 的实测输出：
+//   1114112 faceDetectMode / 1114116 faceIds / 1114117 faceLandmarks
+//   1114118 faceRectangles / 1114119 faceScores
+//
+// 使用 libcamera_metadata.so 的官方 API 修改，不手工解析结构体。
+constexpr uint32_t TAG_FACE_DETECT_MODE = 0x00110000;   // 1114112
+constexpr uint32_t TAG_FACE_IDS         = 0x00110004;   // 1114116
+constexpr uint32_t TAG_FACE_LANDMARKS   = 0x00110005;   // 1114117
+constexpr uint32_t TAG_FACE_RECTANGLES  = 0x00110006;   // 1114118
+constexpr uint32_t TAG_FACE_SCORES      = 0x00110007;   // 1114119
+
+// 与 camera_metadata.h 的 camera_metadata_entry_t 对齐（arm64）
+struct CameraMetadataEntryLocal {
+    size_t   index;      // 0
+    uint32_t tag;        // 8
+    uint8_t  type;       // 12
+    uint8_t  _pad[3];    // 13..15
+    size_t   count;      // 16
+    union {              // 24
+        uint8_t* u8;
+        int32_t* i32;
+        float*   f;
+        int64_t* i64;
+        double*  d;
+        void*    raw;
+    } data;
+};
+
+typedef int (*fn_find_entry)(const void*, uint32_t, CameraMetadataEntryLocal*);
+typedef int (*fn_update_entry)(void*, size_t, const void*, size_t);
+static fn_find_entry   g_find_entry   = nullptr;
+static fn_update_entry g_update_entry = nullptr;
+
+/**
+ * 把本帧结果里的人脸元数据清空。
+ *
+ * 只改「检测结果」相关项，不动任何影响帧内容/图像管线的字段。
+ * 人脸检测模式置 OFF(0)，其余几项计数置 0。
+ */
+static void strip_face_metadata(void* metadata) {
+    if (metadata == nullptr || g_find_entry == nullptr || g_update_entry == nullptr) return;
+    if (!range_is_readable(metadata, 32)) return;
+
+    // 人脸检测模式 → OFF
+    {
+        CameraMetadataEntryLocal e;
+        memset(&e, 0, sizeof(e));
+        if (g_find_entry(metadata, TAG_FACE_DETECT_MODE, &e) == 0 && e.count >= 1 && e.data.u8) {
+            const uint8_t off = 0;   // ANDROID_STATISTICS_FACE_DETECT_MODE_OFF
+            g_update_entry(metadata, e.index, &off, 1);
+        }
+    }
+    // 其余四项的计数清零
+    const uint32_t tags[] = { TAG_FACE_RECTANGLES, TAG_FACE_SCORES,
+                              TAG_FACE_IDS, TAG_FACE_LANDMARKS };
+    for (uint32_t t : tags) {
+        CameraMetadataEntryLocal e;
+        memset(&e, 0, sizeof(e));
+        if (g_find_entry(metadata, t, &e) == 0) {
+            g_update_entry(metadata, e.index, nullptr, 0);
+        }
+    }
+}
+
 /**
  * 从 CaptureOutputStates 读出 cameraId。
  *
@@ -913,6 +984,19 @@ void hookHAL(void* states, const void* result) {
             }
         }
         g_inHook.store(false);
+    }
+
+    // 像素已被替换时，同步清掉这一帧的人脸检测结果，避免画面与人脸框对不上
+    if (enabled() && result != nullptr) {
+        const CallbackCaptureResult* rr = (const CallbackCaptureResult*)untag_ptr(result);
+        if (rr != nullptr && range_is_readable(rr, sizeof(CallbackCaptureResult))) {
+            void* meta = (void*)untag_ptr(rr->metadata);
+            if (meta != nullptr) {
+                static std::atomic<uint32_t> cnt{0};
+                strip_face_metadata(meta);
+                if (cnt.fetch_add(1) == 0) LOGI("已开始剥离人脸元数据（画面与结果保持一致）");
+            }
+        }
     }
 
     if (g_orig_hal) g_orig_hal(states, result);
@@ -1027,6 +1111,15 @@ __attribute__((constructor)) void vcamInit() {
         if (install_hook(g_previewHook, "PreviewFrameSpacer")) {
             g_orig_preview = (fn_preview)g_previewHook.trampoline;
         }
+    }
+
+    void* hMeta = dlopen("libcamera_metadata.so", RTLD_NOW);
+    if (hMeta != nullptr) {
+        g_find_entry   = (fn_find_entry)dlsym(hMeta, "find_camera_metadata_entry");
+        g_update_entry = (fn_update_entry)dlsym(hMeta, "update_camera_metadata_entry");
+    }
+    if (g_find_entry == nullptr || g_update_entry == nullptr) {
+        LOGE("camera_metadata API 不可用，人脸元数据将原样透传");
     }
 
     void* hSync = dlopen("libsync.so", RTLD_NOW);
