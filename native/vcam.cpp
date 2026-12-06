@@ -35,6 +35,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>   // atoi
 #include <unistd.h>
 
 #include <atomic>
@@ -397,6 +398,40 @@ static bool should_log(const char* key) {
 // =====================================================================
 static const char* FRAME_PATH = "/data/misc/cameraserver/vcam_frame.i420";
 
+/**
+ * 显示器方向修正。
+ *
+ * 前置摄像头通常需要 270° 旋转 + 水平镜像才能正立（后置一般为 0°）。
+ * 这里用属性控制而不是自动判断：相机朝向信息不在缓冲区里，
+ * 而流层拿到的窗口指针也无法可靠反推。
+ *
+ *   persist.vcam.rotate = 0 | 90 | 180 | 270   （顺时针旋转角度）
+ *   persist.vcam.mirror = 0 | 1                （水平镜像）
+ */
+struct Orient {
+    int rotate;   // 0/90/180/270
+    bool mirror;
+};
+
+static Orient read_orient() {
+    static std::atomic<int> cachedRot{-1};
+    static std::atomic<int> cachedMir{-1};
+    Orient o{0, false};
+    if (cachedRot.load() < 0) {
+        char b[PROP_VALUE_MAX] = {0};
+        int r = 0;
+        if (__system_property_get("persist.vcam.rotate", b) > 0) r = atoi(b);
+        if (r != 90 && r != 180 && r != 270) r = 0;
+        cachedRot.store(r);
+        int m = 0;
+        if (__system_property_get("persist.vcam.mirror", b) > 0) m = atoi(b);
+        cachedMir.store(m != 0 ? 1 : 0);
+    }
+    o.rotate = cachedRot.load();
+    o.mirror = cachedMir.load() != 0;
+    return o;
+}
+
 static bool blit_shared_frame(uint8_t* yp, size_t ystride,
                               uint8_t* cbp, uint8_t* crp, size_t cstride, size_t chroma_step,
                               int dstW, int dstH) {
@@ -445,11 +480,18 @@ static bool blit_shared_frame(uint8_t* yp, size_t ystride,
         const uint8_t* su = sy + ysz;
         const uint8_t* sv = su + csz;
 
-        // ---- 等比缩放：按 min(dstW/sw, dstH/sh) 铺满，居中，四周黑边 ----
-        int64_t fitW = (int64_t)sw * dstH / sh;
+        // ---- 方向修正：旋转后源尺寸会交换 ----
+        const Orient orient = read_orient();
+        const int rot = orient.rotate;
+        const bool mir = orient.mirror;
+        const int rw = (rot == 90 || rot == 270) ? (int)sh : (int)sw;   // 旋转后宽
+        const int rh = (rot == 90 || rot == 270) ? (int)sw : (int)sh;   // 旋转后高
+
+        // ---- 等比缩放：按旋转后的尺寸铺满，居中，四周黑边 ----
+        int64_t fitW = (int64_t)rw * dstH / rh;
         int outW, outH;
         if (fitW <= dstW) { outH = dstH; outW = (int)fitW; }
-        else { outW = dstW; outH = (int)((int64_t)sh * dstW / sw); }
+        else { outW = dstW; outH = (int)((int64_t)rh * dstW / rw); }
         if (outW < 2) outW = 2;
         if (outH < 2) outH = 2;
         const int offX = (dstW - outW) / 2;
@@ -471,17 +513,22 @@ static bool blit_shared_frame(uint8_t* yp, size_t ystride,
             }
         }
 
-        // 亮度平面：最近邻缩放
+        // 亮度平面：逆映射采样（旋转 + 镜像 + 缩放一次完成）
         for (int r = 0; r < outH; ++r) {
-            const int sr = (int)((int64_t)r * sh / outH);
             uint8_t* drow = yp + (size_t)(offY + r) * ystride + offX;
-            const uint8_t* srow = sy + (size_t)sr * sw;
-            if ((int)sw == outW) {
-                memcpy(drow, srow, (size_t)outW);
-            } else {
-                for (int c = 0; c < outW; ++c) {
-                    drow[c] = srow[(int)((int64_t)c * sw / outW)];
+            // 目标行 → 旋转后坐标
+            int ry = (int)((int64_t)r * rh / outH);
+            for (int c = 0; c < outW; ++c) {
+                int rx = (int)((int64_t)c * rw / outW);
+                if (mir) rx = rw - 1 - rx;
+                int sx, sy2;
+                switch (rot) {
+                    case 90:  sx = ry;         sy2 = (int)sh - 1 - rx; break;
+                    case 180: sx = (int)sw - 1 - rx; sy2 = (int)sh - 1 - ry; break;
+                    case 270: sx = (int)sw - 1 - ry; sy2 = rx;         break;
+                    default:  sx = rx;         sy2 = ry;               break;
                 }
+                drow[c] = sy[(size_t)sy2 * sw + sx];
             }
         }
 
@@ -493,13 +540,23 @@ static bool blit_shared_frame(uint8_t* yp, size_t ystride,
             const int sch = (int)(sh / 2);
             const int cox = offX / 2;
             const int coy = offY / 2;
+            const int rcw = (rw + 1) / 2;      // 旋转后色度宽
+            const int rch = (rh + 1) / 2;      // 旋转后色度高
             for (int r = 0; r < och; ++r) {
-                const int sr = (int)((int64_t)r * sch / och);
+                const int ry = (int)((int64_t)r * rch / och);
                 for (int c = 0; c < ocw; ++c) {
-                    const int sc = (int)((int64_t)c * scw / ocw);
+                    int rx = (int)((int64_t)c * rcw / ocw);
+                    if (mir) rx = rcw - 1 - rx;
+                    int sx, sy2;
+                    switch (rot) {
+                        case 90:  sx = ry;         sy2 = sch - 1 - rx; break;
+                        case 180: sx = scw - 1 - rx; sy2 = sch - 1 - ry; break;
+                        case 270: sx = scw - 1 - ry; sy2 = rx;         break;
+                        default:  sx = rx;         sy2 = ry;           break;
+                    }
                     const size_t di = (size_t)(coy + r) * cstride +
                                       (size_t)(cox + c) * chroma_step;
-                    const size_t si = (size_t)sr * scw + sc;
+                    const size_t si = (size_t)sy2 * scw + sx;
                     cbp[di] = su[si];
                     crp[di] = sv[si];
                 }
