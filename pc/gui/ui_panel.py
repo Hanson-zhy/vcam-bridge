@@ -141,7 +141,17 @@ class PanelWindow(QWidget):
         self.idle_box.setSuffix(" 秒")
         self.idle_box.setToolTip("画面这么久没有变化就自动停止推流，\n让手机相机恢复正常。0 = 不超时")
         grid.addWidget(self.idle_box, 2, 1)
-        grid.addWidget(_dim("（0 = 不超时）"), 2, 2, 1, 2)
+        grid.addWidget(_dim("手机端恢复延迟"), 3, 0)
+        self.stale_box = QSpinBox()
+        self.stale_box.setRange(1, 60)
+        self.stale_box.setValue(5)
+        self.stale_box.setSuffix(" 秒")
+        self.stale_box.setToolTip(
+            "手机端共享帧超过这么久没更新才恢复真实画面。\n"
+            "需与手机属性 persist.vcam.stale 一致（默认 5 秒）。\n"
+            "这里只用于显示停止后的倒计时。")
+        grid.addWidget(self.stale_box, 3, 1)
+        grid.addWidget(_dim("（与手机属性一致）"), 3, 2, 1, 2)
         root.addLayout(grid)
 
         root.addWidget(_sep())
@@ -235,6 +245,13 @@ class PanelWindow(QWidget):
         btns.addWidget(self.strip_btn, 1)
         root.addLayout(btns)
 
+        # 停止推流后的「手机端恢复倒计时」
+        self._restore_left = 0
+        self._was_running = False
+        self._restore_timer = QTimer(self)
+        self._restore_timer.setInterval(1000)
+        self._restore_timer.timeout.connect(self._tick_restore)
+
         ctrl.stateChanged.connect(self.refresh)
         self.refresh()
 
@@ -314,6 +331,7 @@ class PanelWindow(QWidget):
     def _on_toggle(self):
         if self.ctrl.running:
             self.ctrl.stop()
+            self._start_restore_countdown()
             return
         w, h = self.size_box.currentData()
         ok = self.ctrl.start(
@@ -327,8 +345,39 @@ class PanelWindow(QWidget):
         if not ok and self.ctrl.last_error:
             self.info.setText("启动失败：" + self.ctrl.last_error)
 
+    # ---------------- 手机端恢复倒计时
+    def _start_restore_countdown(self):
+        """推流已停：手机端要等 shared frame 文件过期才恢复真实画面。
+
+        这个秒数由手机端属性 persist.vcam.stale 决定（默认 5 秒）。
+        这里只是给个可视化的倒计时，让用户知道还要等多久。
+        """
+        self._restore_left = self.stale_box.value()
+        if self._restore_left <= 0:
+            return
+        self._restore_timer.start()
+        self._tick_restore()
+
+    def _tick_restore(self):
+        if self._restore_left <= 0:
+            self._restore_timer.stop()
+            return
+        self.hint.setText("推流已停止\n手机端 %d 秒后恢复真实画面" % self._restore_left)
+        self._restore_left -= 1
+        if self._restore_left < 0:
+            self._restore_timer.stop()
+            self.hint.setText("手机端已恢复真实相机")
+
     # ---------------- 刷新
     def refresh(self):
+        # 检测「运行 → 停止」的跳变：无论是手动停还是超时自动停，
+        # 都启动手机端恢复倒计时（自动停的情况用户没点按钮，更需要提示）
+        now_running = self.ctrl.running
+        if self._was_running and not now_running:
+            if not self._restore_timer.isActive():
+                QTimer.singleShot(0, self._start_restore_countdown)
+        self._was_running = now_running
+
         key, text = self.ctrl.health()
         self.dot.set_color(key)
         self.status_label.setText(text)
@@ -364,7 +413,10 @@ class PanelWindow(QWidget):
                                   (self.ctrl.last_error or "画面长时间无变化"))
             else:
                 self.info.setText("—")
-            self.hint.setText("启动后这里会显示手机端要填的地址")
+            if self._restore_left >= 0 and self._restore_timer.isActive():
+                pass      # 倒计时正在跑，保留它的文案
+            else:
+                self.hint.setText("启动后这里会显示手机端要填的地址")
 
     def closeEvent(self, ev):
         self.frame.close()
