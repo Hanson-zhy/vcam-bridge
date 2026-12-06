@@ -894,7 +894,7 @@ static bool read_camera_id(const void* states, char* out, size_t outSz) {
     if (states == nullptr || outSz < 2) return false;
     if (!range_is_readable(states, sizeof(void*))) return false;
 
-    const void* strObj = *(const void* const*)states;   // 引用 → std::string 对象地址
+    const void* strObj = untag_ptr(*(const void* const*)states);  // 引用 → std::string 对象地址（带 TBI 标签）
     if (strObj == nullptr || !range_is_readable(strObj, 24)) {
         if (verbose_enabled()) LOGE("cameraId: states=%p strObj=%p 不可读", states, strObj);
         return false;
@@ -923,7 +923,7 @@ static bool read_camera_id(const void* states, char* out, size_t outSz) {
 
     if (cap & 1u) {
         // 长串：offset 0 是数据指针，offset 8 是长度
-        const char* data = *(const char* const*)q;
+        const char* data = (const char*)untag_ptr(*(const void* const*)q);
         const size_t len = *(const size_t*)(q + 8);
         if (data == nullptr || len == 0 || len >= outSz) return false;
         if (!range_is_readable(data, len)) return false;
@@ -991,10 +991,17 @@ void hookHAL(void* states, const void* result) {
         const CallbackCaptureResult* rr = (const CallbackCaptureResult*)untag_ptr(result);
         if (rr != nullptr && range_is_readable(rr, sizeof(CallbackCaptureResult))) {
             void* meta = (void*)untag_ptr(rr->metadata);
+            static std::atomic<uint32_t> cnt{0};
+            const uint32_t n = cnt.fetch_add(1) + 1;
+            if (n == 1) {
+                LOGI("剥离前检查: metadata=%p 可读=%d api=%d/%d",
+                     meta,
+                     (meta && range_is_readable(meta, 32)) ? 1 : 0,
+                     g_find_entry ? 1 : 0, g_update_entry ? 1 : 0);
+            }
             if (meta != nullptr) {
-                static std::atomic<uint32_t> cnt{0};
                 strip_face_metadata(meta);
-                if (cnt.fetch_add(1) == 0) LOGI("已开始剥离人脸元数据（画面与结果保持一致）");
+                if (n == 1) LOGI("已开始剥离人脸元数据（画面与结果保持一致）");
             }
         }
     }
