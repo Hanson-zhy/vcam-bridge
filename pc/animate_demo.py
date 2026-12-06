@@ -1,0 +1,197 @@
+# -*- coding: utf-8 -*-
+"""
+动态画面演示源。
+
+用途：验证「动态内容」也能正常经过整条链路——
+一个彩色方块从左上角移动到二维码上，二维码始终居中。
+
+协议与正式代码完全一致（16 字节头 + I420），手机端不需要任何改动。
+
+    python animate_demo.py --port 8040 --qr pc/qr/proof_qr.png
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import struct
+import threading
+import time
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingMixIn
+from http.server import HTTPServer
+
+import cv2
+import numpy as np
+
+W, H = 640, 480
+FMT_I420 = 1
+
+
+# ---------------------------------------------------------------- 画面生成
+class AnimatedSource(object):
+    def __init__(self, qr_path, w=W, h=H):
+        self.w, self.h = w, h
+        self.t0 = time.time()
+        self.frames = 0
+
+        qr = cv2.imread(qr_path, cv2.IMREAD_GRAYSCALE)
+        if qr is None:
+            raise SystemExit("读不到二维码图片：%s" % qr_path)
+        # 等比缩放到画面高度的 62%
+        side = int(h * 0.62)
+        self.qr = cv2.resize(qr, (side, side), interpolation=cv2.INTER_NEAREST)
+        self.qr_x = (w - side) // 2
+        self.qr_y = (h - side) // 2
+
+    def render(self):
+        """返回一帧 RGB。"""
+        t = time.time() - self.t0
+
+        # 深色背景
+        img = np.full((self.h, self.w, 3), 26, dtype=np.uint8)
+
+        # 二维码
+        qs = self.qr.shape[0]
+        img[self.qr_y:self.qr_y + qs, self.qr_x:self.qr_x + qs] = \
+            cv2.cvtColor(self.qr, cv2.COLOR_GRAY2BGR)
+
+        # 移动的方块：走一条「左上 → 二维码中心」的直线，来回往返
+        period = 2.4
+        p = (t % period) / period
+        p = p * 2 if p < 0.5 else (1 - p) * 2      # 0→1→0
+        p = 0.5 - 0.5 * math.cos(p * math.pi)      # 缓入缓出
+
+        start = (40, 40)
+        end = (self.qr_x + qs // 2, self.qr_y + qs // 2)
+        cx = int(start[0] + (end[0] - start[0]) * p)
+        cy = int(start[1] + (end[1] - start[1]) * p)
+
+        size = 54
+        x0, y0 = cx - size // 2, cy - size // 2
+        x1, y1 = x0 + size, y0 + size
+        cv2.rectangle(img, (x0, y0), (x1, y1), (243, 157, 61), -1)
+        # 方块中心的小白点，便于肉眼判断移动方向
+        cv2.circle(img, (cx, cy), 6, (255, 255, 255), -1)
+
+        # 轨迹线
+        cv2.line(img, start, (cx, cy), (80, 90, 110), 1)
+
+        # 左上角进度文字（BGR）
+        cv2.putText(img, "%.2fs" % t, (12, self.h - 14),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 210, 225), 1, cv2.LINE_AA)
+
+        self.frames += 1
+        return img
+
+    def i420(self):
+        rgb = self.render()
+        h, w = rgb.shape[0], rgb.shape[1]
+
+        b = rgb[:, :, 0].astype(np.float32)
+        g = rgb[:, :, 1].astype(np.float32)
+        r = rgb[:, :, 2].astype(np.float32)
+        y = 16.0 + 0.256788 * r + 0.504129 * g + 0.097906 * b
+        y = np.clip(y, 0, 255).astype(np.uint8)
+
+        r2 = r.reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3))
+        g2 = g.reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3))
+        b2 = b.reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3))
+        u = 128.0 - 0.148223 * r2 - 0.290993 * g2 + 0.439216 * b2
+        v = 128.0 + 0.439216 * r2 - 0.367788 * g2 - 0.071427 * b2
+        u = np.clip(u, 0, 255).astype(np.uint8)
+        v = np.clip(v, 0, 255).astype(np.uint8)
+
+        header = b"VCAM" + struct.pack("<III", w, h, FMT_I420)
+        return header + y.tobytes() + u.tobytes() + v.tobytes()
+
+
+# ---------------------------------------------------------------- HTTP
+class _Srv(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def make_handler(src, fps, state):
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            path = self.path.split("?")[0].rstrip("/") or "/"
+            if path == "/status":
+                import json
+                body = json.dumps({"running": True, "size": [src.w, src.h],
+                                   "frames": src.frames, "fps": fps}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/frame.yuv":
+                p = src.i420()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(p)))
+                self.end_headers()
+                self.wfile.write(p)
+                return
+            if path == "/stream.yuv":
+                state["clients"] += 1
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Connection", "keep-alive")
+                    self.end_headers()
+                    interval = 1.0 / max(1.0, fps)
+                    nxt = time.time()
+                    while state["running"]:
+                        self.wfile.write(src.i420())
+                        self.wfile.flush()
+                        nxt += interval
+                        d = nxt - time.time()
+                        if d > 0:
+                            time.sleep(d)
+                        else:
+                            nxt = time.time()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    state["clients"] -= 1
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    return H
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8040)
+    ap.add_argument("--fps", type=float, default=20)
+    ap.add_argument("--qr", default="pc/qr/proof_qr.png")
+    args = ap.parse_args()
+
+    src = AnimatedSource(args.qr)
+    state = {"running": True, "clients": 0}
+    srv = _Srv(("0.0.0.0", args.port), make_handler(src, args.fps, state))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    print("动态演示源已启动 http://0.0.0.0:%d  %dx%d  %.0f fps"
+          % (args.port, src.w, src.h, args.fps))
+    print("  方块会从左上角移向二维码中心，往返循环")
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        state["running"] = False
+        srv.shutdown()
+        print("\n已停止")
+
+
+if __name__ == "__main__":
+    main()

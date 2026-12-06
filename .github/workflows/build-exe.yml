@@ -1,0 +1,49 @@
+name: Build Windows EXE
+
+# 在 Windows runner 上打包控制台 EXE。
+# 为什么不在 Linux 上打：PyInstaller 不能跨平台交叉编译。
+# 为什么用 Python 3.8：Windows 7 最高只支持到 3.8。
+
+on:
+  push:
+    paths:
+      - 'pc/gui/**'
+      - '.github/workflows/build-exe.yml'
+  workflow_dispatch:
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python 3.8
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+
+      - name: Install deps
+        working-directory: pc/gui
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install PySide2==5.15.2.1 numpy mss pyinstaller==5.13.2
+
+      - name: Build EXE
+        working-directory: pc/gui
+        run: python build_exe.py
+
+      - name: Verify artifact
+        working-directory: pc/gui
+        shell: pwsh
+        run: |
+          $exe = "dist/VCamConsole.exe"
+          if (-not (Test-Path $exe)) { throw "EXE 没生成" }
+          $size = (Get-Item $exe).Length / 1MB
+          Write-Host ("EXE 大小: {0:N1} MB" -f $size)
+
+      - name: Upload EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcam-console-exe
+          path: pc/gui/dist/VCamConsole.exe
+          if-no-files-found: error

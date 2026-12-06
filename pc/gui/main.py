@@ -75,7 +75,35 @@ class App(object):
         return self.app.exec_()
 
 
+def _install_crash_log():
+    """把未捕获异常写进临时目录的日志，并弹窗提示。
+
+    打包成无控制台的 EXE 之后，否则崩溃时什么都看不到。
+    """
+    import traceback
+
+    def hook(exc_type, exc_val, exc_tb):
+        text = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))
+        try:
+            import tempfile
+            path = os.path.join(tempfile.gettempdir(), "vcam_console_error.log")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        except Exception:
+            path = "(无法写入日志)"
+        try:
+            from qtcompat import QMessageBox
+            QMessageBox.critical(None, "VCam 控制台出错",
+                                 "程序遇到错误：\n\n%s\n\n详情见：\n%s"
+                                 % (exc_val, path))
+        except Exception:
+            pass
+
+    sys.excepthook = hook
+
+
 def main():
+    _install_crash_log()
     ap = argparse.ArgumentParser(description="VCam 控制台")
     ap.add_argument("--strip", action="store_true", help="直接以竖向长条模式启动")
     ap.add_argument("--port", type=int, default=8040)
