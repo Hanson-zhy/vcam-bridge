@@ -1580,7 +1580,12 @@ __attribute__((constructor)) void vcamInit() {
         }
     }
 
-    void* pUo = sym(hCam, SYM_GET_USAGE_OUT);
+    // getEndpointUsage 位于流配置协商的关键路径上。usage 实验已关闭，
+    // 这里默认不再安装，避免在协商过程中扰动（实测会影响部分 App 的流组合）。
+    char ug[PROP_VALUE_MAX] = {0};
+    const bool wantUsage =
+        __system_property_get("persist.vcam.usage", ug) > 0 && ug[0] == '1';
+    void* pUo = wantUsage ? sym(hCam, SYM_GET_USAGE_OUT) : nullptr;
     if (pUo != nullptr) {
         g_usageOutHook.target = pUo;
         g_usageOutHook.replace = (void*)hookUsageOut;
@@ -1588,7 +1593,7 @@ __attribute__((constructor)) void vcamInit() {
             g_orig_usage_out = (fn_get_usage)g_usageOutHook.trampoline;
         }
     }
-    void* pUs = sym(hCam, SYM_GET_USAGE_SHARED);
+    void* pUs = wantUsage ? sym(hCam, SYM_GET_USAGE_SHARED) : nullptr;
     if (pUs != nullptr) {
         g_usageSharedHook.target = pUs;
         g_usageSharedHook.replace = (void*)hookUsageShared;
