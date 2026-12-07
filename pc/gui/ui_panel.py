@@ -165,8 +165,11 @@ class PanelWindow(QWidget):
         self.ip_box = QComboBox()
         self.ip_box.setEditable(True)          # 允许手动输入手机 IP
         self.ip_box.setToolTip("填手机的 IP（电脑会主动连到这个地址）")
-        for ip in netutil.list_local_ips():    # 先放本机地址方便对照
-            self.ip_box.addItem(ip)
+        # 这里要填的是**手机**地址，预填本机 IP 会把人误导（看到自己的地址
+        # 以为是手机的）。默认留空，用占位文字说明该填什么。
+        self.ip_box.addItem("")
+        self.ip_box.setEditText("")
+        self.ip_box.lineEdit().setPlaceholderText("手机的 IP，例如 100.82.249.55")
         nrow.addWidget(self.ip_box, 1)
 
         self.refresh_ip_btn = QPushButton("刷新")
@@ -296,18 +299,23 @@ class PanelWindow(QWidget):
 
     # ---------------- 网络
     def _refresh_ips(self):
+        """把本机地址放进下拉供参考，但**不覆盖**已填的手机地址。"""
         cur = self.ip_box.currentText()
         self.ip_box.clear()
+        self.ip_box.addItem("")
         for ip in netutil.list_local_ips():
             self.ip_box.addItem(ip)
-        if cur:
-            self.ip_box.setEditText(cur)
+        self.ip_box.setEditText(cur or "")
 
     def _scan_phone(self):
         base = self.ip_box.currentText().strip()
-        if not base.count(".") == 3:
-            self.scan_label.setText("先选一个本机 IP")
-            return
+        if base.count(".") != 3:
+            # 没填就用本机网段推一个
+            ips = netutil.list_local_ips()
+            base = ips[0] if ips else ""
+            if base.count(".") != 3:
+                self.scan_label.setText("无法确定网段，请手动填手机 IP")
+                return
         self.scan_btn.setEnabled(False)
         self.scan_label.setText("正在扫描 %s.0/24 …" % base.rsplit(".", 1)[0])
 
@@ -343,6 +351,9 @@ class PanelWindow(QWidget):
             return
         w, h = self.size_box.currentData()
         host = self.ip_box.currentText().strip()
+        # 记进下拉，下次直接选
+        if host and self.ip_box.findText(host) < 0:
+            self.ip_box.addItem(host)
         ok = self.ctrl.start(
             phone_host=host,
             port=self.port_box.value(),
