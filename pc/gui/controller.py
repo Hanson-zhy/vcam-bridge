@@ -145,6 +145,13 @@ class Controller(QObject):
             self.stateChanged.emit()
             return False
 
+        # 取景框就是「要推给手机的那块区域」。没开取景框就没有内容可推，
+        # 直接推整屏容易让人误解成「相机坏了」。要求先开框。
+        if self.region is None:
+            self.last_error = "请先点「显示取景框」，框住要推给手机的区域"
+            self.stateChanged.emit()
+            return False
+
         # 画面来源
         src = ScreenSource(max_w=self.max_w, max_h=self.max_h,
                            monitor=self.monitor, region=self.region)

@@ -245,8 +245,13 @@ class StripWindow(QWidget):
         if self.ctrl.running:
             self.ctrl.stop()
         else:
-            # 手机地址在矩形控制台里配置，这里沿用
-            self.ctrl.start(phone_host=self.ctrl.phone_host or None)
+            # 手机地址与取景框都在矩形控制台里配置，这里沿用
+            ok = self.ctrl.start(phone_host=self.ctrl.phone_host or None)
+            if not ok and self.ctrl.last_error:
+                # 长条空间小，把失败原因写进悬停浮层并直接弹出
+                self.hint.setText(self.ctrl.last_error)
+                self.popup.show_beside(self)
+                self.popup.schedule_hide()
 
     def refresh(self):
         key, text = self.ctrl.health()

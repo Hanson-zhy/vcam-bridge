@@ -275,6 +275,11 @@ class PanelWindow(QWidget):
             self.frame_btn.setText("显示取景框")
             self.ctrl.set_region(None)
             self.region_label.setText("整屏")
+            # 取景框关掉 = 不再有取景区域 = 没有可推的内容
+            # 自动停推流，让手机相机立刻回到原生状态
+            if self.ctrl.running:
+                self.ctrl.stop()
+                self._start_restore_countdown()
         else:
             self.frame.show()
             self.frame.raise_()
