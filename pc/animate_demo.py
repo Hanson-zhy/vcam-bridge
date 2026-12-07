@@ -30,10 +30,19 @@ FMT_I420 = 1
 
 # ---------------------------------------------------------------- 画面生成
 class AnimatedSource(object):
-    def __init__(self, qr_path, w=W, h=H):
+    """两种模式：
+
+    move  方块从左上角移向二维码中心（验证画面动态更新）
+    pan   二维码本身从屏幕边缘缓慢平移进来（验证扫码引擎对运动的容忍度）
+    """
+
+    def __init__(self, qr_path, w=W, h=H, mode="move", edge="right", speed=0.18):
         self.w, self.h = w, h
         self.t0 = time.time()
         self.frames = 0
+        self.mode = mode
+        self.edge = edge          # pan 模式：从哪条边进来
+        self.speed = speed        # pan 模式：每秒移动画面宽/高的比例
 
         qr = cv2.imread(qr_path, cv2.IMREAD_GRAYSCALE)
         if qr is None:
@@ -44,12 +53,48 @@ class AnimatedSource(object):
         self.qr_x = (w - side) // 2
         self.qr_y = (h - side) // 2
 
+    def _pan_offset(self, t):
+        """pan 模式：返回二维码当前的 (dx, dy) 偏移（像素）。
+
+        轨迹：从屏幕外缓慢移入 → 停在中心 → 停 1 秒 → 原路移出 → 循环。
+        """
+        qs = self.qr.shape[0]
+        span = qs + self.w          # 完全从一侧外到另一侧外的总行程
+        pause = 1.0
+
+        move_time = span / (self.w * self.speed)     # 走完全程需要多久
+        cycle = move_time * 2 + pause                # 进 + 出 + 停顿
+        p = t % cycle
+
+        if p < move_time:
+            # 进入：从边缘外侧移动到中心
+            k = p / move_time
+            k = 0.5 - 0.5 * math.cos(k * math.pi)    # 缓入缓出
+            dist = (1.0 - k) * (self.w // 2 + qs // 2)
+        elif p < move_time + pause:
+            dist = 0.0                                # 停在中心
+        else:
+            k = (p - move_time - pause) / move_time
+            k = 0.5 - 0.5 * math.cos(k * math.pi)
+            dist = k * (self.w // 2 + qs // 2)        # 移出
+
+        if self.edge == "right":
+            return (int(dist), 0)
+        if self.edge == "left":
+            return (int(-dist), 0)
+        if self.edge == "bottom":
+            return (0, int(dist))
+        return (0, int(-dist))                        # top
+
     def render(self):
         """返回一帧 RGB。"""
         t = time.time() - self.t0
 
         # 深色背景
         img = np.full((self.h, self.w, 3), 26, dtype=np.uint8)
+
+        if self.mode == "pan":
+            return self._render_pan(img, t)
 
         # 二维码
         qs = self.qr.shape[0]
@@ -81,6 +126,29 @@ class AnimatedSource(object):
         cv2.putText(img, "%.2fs" % t, (12, self.h - 14),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 210, 225), 1, cv2.LINE_AA)
 
+        self.frames += 1
+        return img
+
+    def _render_pan(self, img, t):
+        """二维码整体平移，可能有一部分在画面外（要裁掉）。"""
+        qs = self.qr.shape[0]
+        dx, dy = self._pan_offset(t)
+
+        cx = self.w // 2 + dx
+        cy = self.h // 2 + dy
+        x0 = cx - qs // 2
+        y0 = cy - qs // 2
+
+        # 目标区域与画面求交，超出部分裁掉
+        sx0, sy0 = max(0, x0), max(0, y0)
+        sx1, sy1 = min(self.w, x0 + qs), min(self.h, y0 + qs)
+        if sx1 > sx0 and sy1 > sy0:
+            img[sy0:sy1, sx0:sx1] = cv2.cvtColor(
+                self.qr[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0],
+                cv2.COLOR_GRAY2BGR)
+
+        cv2.putText(img, "%.1fs" % t, (12, self.h - 14),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 210, 225), 1, cv2.LINE_AA)
         self.frames += 1
         return img
 
@@ -174,16 +242,23 @@ def main():
     ap.add_argument("--port", type=int, default=8040)
     ap.add_argument("--fps", type=float, default=20)
     ap.add_argument("--qr", default="pc/qr/proof_qr.png")
+    ap.add_argument("--mode", choices=["move", "pan"], default="move")
+    ap.add_argument("--edge", choices=["left", "right", "top", "bottom"], default="right")
+    ap.add_argument("--speed", type=float, default=0.18,
+                    help="pan 模式每秒移动画面宽度的比例")
     args = ap.parse_args()
 
-    src = AnimatedSource(args.qr)
+    src = AnimatedSource(args.qr, mode=args.mode, edge=args.edge, speed=args.speed)
     state = {"running": True, "clients": 0}
     srv = _Srv(("0.0.0.0", args.port), make_handler(src, args.fps, state))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    print("动态演示源已启动 http://0.0.0.0:%d  %dx%d  %.0f fps"
-          % (args.port, src.w, src.h, args.fps))
-    print("  方块会从左上角移向二维码中心，往返循环")
+    print("动态演示源已启动 http://0.0.0.0:%d  %dx%d  %.0f fps  mode=%s"
+          % (args.port, src.w, src.h, args.fps, args.mode))
+    if args.mode == "pan":
+        print("  二维码从 %s 边缘缓慢平移进来，停 1 秒后原路移出" % args.edge)
+    else:
+        print("  方块从左上角移向二维码中心，往返循环")
     try:
         while True:
             time.sleep(1)
