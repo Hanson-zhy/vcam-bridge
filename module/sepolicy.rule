@@ -15,3 +15,15 @@ allow cameraserver system_file file { read open getattr map execute };
 allow cameraserver system_file file execmod;
 allow cameraserver system_lib_file file execmod;
 allow cameraserver cameraserver process execmem;
+
+# cameraserver 需要读共享帧文件 /data/misc/cameraserver/vcam_frame.i420
+# （拉流器把 PC 画面原子写入这里，注入库再 mmap 读出来）。
+#
+# 这条最容易漏：漏了以后 cameraserver 打开文件直接 EACCES(errno=13)，
+# 表现为「拉流器明明在写、日志里却一直说打不开」，
+# 代码层怎么查都查不出问题，因为数据根本没进来。
+#
+# 该目录的标签是 oplus_algo_data_file（OPPO/一加私有的算法数据目录），
+# 不是通用的 app_data_file，所以要显式授权。
+allow cameraserver oplus_algo_data_file file { read open getattr map };
+allow cameraserver oplus_algo_data_file dir { search };
