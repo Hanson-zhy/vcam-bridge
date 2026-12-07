@@ -454,6 +454,50 @@ static Orient read_orient(const char* camId) {
     return o;
 }
 
+/**
+ * 按需启动的第一道闸门：**有没有新鲜帧可贴？**
+ *
+ * 为什么要有它：完整替换流程要付 mmap + GraphicBuffer 构造 + lockYCbCr +
+ * unlock + 析构 的代价。没有帧输入时这些全是白付，相机白白变卡。
+ *
+ * 这里只做一次 stat（而且最多每 200ms 一次，结果缓存），
+ * 没有帧就直接放行——开销接近于零。
+ *
+ * persist.vcam.ondemand = 0 可关掉这个闸门（退回「每帧都试」的旧行为）。
+ */
+static bool frame_available() {
+    static std::atomic<int64_t> lastCheckNs{0};
+    static std::atomic<int>     lastResult{0};
+
+    // 关闭按需模式 → 永远返回 true（保持旧行为）
+    static const bool ondemand = []() {
+        char b[PROP_VALUE_MAX] = {0};
+        return !(__system_property_get("persist.vcam.ondemand", b) > 0 && b[0] == '0');
+    }();
+    if (!ondemand) return true;
+
+    const int64_t now = now_ns();
+    const int64_t lc = lastCheckNs.load();
+    if (lc != 0 && now - lc < 200000000LL) {
+        return lastResult.load() == 1;      // 200ms 内直接吃缓存
+    }
+
+    int stale_sec = 5;
+    char b[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("persist.vcam.stale", b) > 0) {
+        int v = atoi(b);
+        if (v >= 1 && v <= 600) stale_sec = v;
+    }
+
+    struct stat st;
+    const bool ok = (stat(FRAME_PATH, &st) == 0) &&
+                    ((long)(time(nullptr) - st.st_mtime) <= stale_sec);
+
+    lastCheckNs.store(now);
+    lastResult.store(ok ? 1 : 0);
+    return ok;
+}
+
 enum BlitResult {
     BLIT_FAIL  = 0,   // 读不到/格式异常 → 上层回退纯色
     BLIT_OK    = 1,   // 正常贴入
@@ -675,6 +719,13 @@ ANWB* paint(ANWB* anwb, void* window, const char* camId, bool* didPaint = nullpt
         if (should_log("skipfmt")) {
             LOGI("跳过不支持的格式: fmt=0x%x %dx%d stride=%d", fmt, w, h, anwb->stride);
         }
+        return anwb;
+    }
+
+    // 按需启动：没有新鲜帧就立刻放行，不 lock、不 mmap、不构造对象。
+    // 这一步让「没在推流时」的相机开销降到接近零。
+    if (!frame_available()) {
+        if (should_log("nofeed")) LOGI("暂无帧输入，跳过替换（相机保持原生）");
         return anwb;
     }
 
