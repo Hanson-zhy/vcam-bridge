@@ -110,20 +110,12 @@ class PanelWindow(QWidget):
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
 
-        grid.addWidget(_dim("手机端口"), 0, 0)
-        self.port_box = QSpinBox()
-        self.port_box.setRange(1, 65535)
-        self.port_box.setValue(ctrl.phone_port)
-        self.port_box.setEnabled(False)        # 手机端固定端口，暂不开放修改
-        self.port_box.setToolTip("手机端 vcam_recv.js 监听的固定端口")
-        grid.addWidget(self.port_box, 0, 1)
-
-        grid.addWidget(_dim("帧率"), 0, 2)
+        grid.addWidget(_dim("帧率"), 0, 0)
         self.fps_box = QSpinBox()
         self.fps_box.setRange(1, 60)
         self.fps_box.setValue(int(ctrl.fps))
         self.fps_box.setSuffix(" fps")
-        grid.addWidget(self.fps_box, 0, 3)
+        grid.addWidget(self.fps_box, 0, 1)
 
         grid.addWidget(_dim("输出尺寸"), 1, 0)
         self.size_box = QComboBox()
@@ -134,7 +126,7 @@ class PanelWindow(QWidget):
             ("1920 × 1080（清晰）", 1920, 1080),
         ):
             self.size_box.addItem(label, (w, h))
-        grid.addWidget(self.size_box, 1, 1, 1, 3)
+        grid.addWidget(self.size_box, 1, 1)
 
         grid.addWidget(_dim("无变化超时"), 2, 0)
         self.idle_box = QSpinBox()
@@ -143,17 +135,13 @@ class PanelWindow(QWidget):
         self.idle_box.setSuffix(" 秒")
         self.idle_box.setToolTip("画面这么久没有变化就自动停止推流，\n让手机相机恢复正常。0 = 不超时")
         grid.addWidget(self.idle_box, 2, 1)
-        grid.addWidget(_dim("手机端恢复延迟"), 3, 0)
+
+        # 「手机端恢复延迟」不再显示在界面上（它是手机侧属性，
+        # 用户在 PC 上调不了）。保留控件供停止后的倒计时使用。
         self.stale_box = QSpinBox()
         self.stale_box.setRange(1, 60)
         self.stale_box.setValue(5)
-        self.stale_box.setSuffix(" 秒")
-        self.stale_box.setToolTip(
-            "手机端共享帧超过这么久没更新才恢复真实画面。\n"
-            "需与手机属性 persist.vcam.stale 一致（默认 5 秒）。\n"
-            "这里只用于显示停止后的倒计时。")
-        grid.addWidget(self.stale_box, 3, 1)
-        grid.addWidget(_dim("（与手机属性一致）"), 3, 2, 1, 2)
+        self.stale_box.setVisible(False)
         root.addLayout(grid)
 
         root.addWidget(_sep())
@@ -171,6 +159,16 @@ class PanelWindow(QWidget):
         self.ip_box.setEditText("")
         self.ip_box.lineEdit().setPlaceholderText("手机的 IP，例如 100.82.249.55")
         nrow.addWidget(self.ip_box, 1)
+
+        # 端口紧挨着 IP，固定 8400 且置灰——它不是一个可调参数，
+        # 只是告诉用户「会连到哪个端口」，所以跟地址放在一起。
+        self.port_box = QSpinBox()
+        self.port_box.setRange(1, 65535)
+        self.port_box.setValue(ctrl.phone_port)
+        self.port_box.setFixedWidth(78)
+        self.port_box.setEnabled(False)
+        self.port_box.setToolTip("手机端 vcam_recv.js 监听的固定端口（不可修改）")
+        nrow.addWidget(self.port_box)
 
         self.refresh_ip_btn = QPushButton("刷新")
         self.refresh_ip_btn.setFixedWidth(56)
@@ -193,33 +191,9 @@ class PanelWindow(QWidget):
         self.scan_label.setWordWrap(True)
         root.addWidget(self.scan_label)
 
-        root.addWidget(_sep())
-
-        # ---------------- 附加信息（默认全关）
-        # 这些就是原来测试帧里二维码周边那些装饰（时钟/心跳条/文字），
-        # 现在做成可开关 + 文字可自定义，默认一个都不显示。
-        root.addWidget(self._section("附加信息（默认全部关闭）"))
-        orow = QHBoxLayout()
-        orow.setSpacing(14)
-        self.clock_box = QCheckBox("时钟")
-        self.clock_box.setChecked(False)
-        self.clock_box.toggled.connect(self._on_overlay)
-        orow.addWidget(self.clock_box)
-
-        self.beat_box = QCheckBox("心跳条")
-        self.beat_box.setChecked(False)
-        self.beat_box.toggled.connect(self._on_overlay)
-        orow.addWidget(self.beat_box)
-        orow.addStretch(1)
-        root.addLayout(orow)
-
-        trow = QHBoxLayout()
-        trow.setSpacing(8)
-        self.text_box = QLineEdit()
-        self.text_box.setPlaceholderText("二维码旁边的自定义文字（留空则不显示）")
-        self.text_box.textChanged.connect(self._on_overlay)
-        trow.addWidget(self.text_box, 1)
-        root.addLayout(trow)
+        # ---------------- 附加信息：界面不再暴露
+        # 时钟 / 心跳条 / 自定义文字 仍然保留在 controller 里（默认全关），
+        # 但按钮从界面上去掉，避免干扰。需要时可直接改 controller.overlay。
 
         root.addWidget(_sep())
 
@@ -229,12 +203,10 @@ class PanelWindow(QWidget):
         self.info.setWordWrap(True)
         root.addWidget(self.info)
 
-        self.hint = QLabel("启动后这里会显示手机端要填的地址")
-        self.hint.setWordWrap(True)
-        self.hint.setStyleSheet(
-            "background:%s;border:1px solid %s;border-radius:6px;"
-            "padding:8px;color:%s;" % (theme.BG_SOFT, theme.BORDER, theme.FG_DIM))
-        root.addWidget(self.hint)
+        # 原「手机端要填的地址」提示框已移除：方向反转后手机侧不需要
+        # 配置任何地址，这块内容只会误导。保留 hidden 控件避免刷新逻辑报错。
+        self.hint = QLabel("")
+        self.hint.setVisible(False)
 
         # ---------------- 按钮
         btns = QHBoxLayout()
@@ -248,6 +220,9 @@ class PanelWindow(QWidget):
         self.strip_btn = QPushButton("切换长条")
         self.strip_btn.setCursor(CURSOR_POINTING)
         self.strip_btn.clicked.connect(self.switchToStrip.emit)
+        # 长条界面暂时停用（先把控制台做稳）
+        self.strip_btn.setEnabled(False)
+        self.strip_btn.setToolTip("长条界面暂停使用")
         btns.addWidget(self.strip_btn, 1)
         root.addLayout(btns)
 
@@ -337,10 +312,18 @@ class PanelWindow(QWidget):
 
     # ---------------- 叠加
     def _on_overlay(self):
+        """附加信息控件已从界面移除（默认全关）。
+
+        保留这个方法是因为 controller.set_overlay 仍然可用；
+        将来若恢复界面控件，这里会自动生效。
+        """
+        clock = getattr(self, "clock_box", None)
+        beat = getattr(self, "beat_box", None)
+        text = getattr(self, "text_box", None)
         self.ctrl.set_overlay(
-            clock=self.clock_box.isChecked(),
-            heartbeat=self.beat_box.isChecked(),
-            text=self.text_box.text().strip(),
+            clock=bool(clock and clock.isChecked()),
+            heartbeat=bool(beat and beat.isChecked()),
+            text=(text.text().strip() if text is not None else ""),
         )
 
     # ---------------- 启停
@@ -382,11 +365,11 @@ class PanelWindow(QWidget):
         if self._restore_left <= 0:
             self._restore_timer.stop()
             return
-        self.hint.setText("推流已停止\n手机端 %d 秒后恢复真实画面" % self._restore_left)
+        self.info.setText("推流已停止，手机端 %d 秒后恢复真实画面" % self._restore_left)
         self._restore_left -= 1
         if self._restore_left < 0:
             self._restore_timer.stop()
-            self.hint.setText("手机端已恢复真实相机")
+            self.info.setText("手机端已恢复真实相机")
 
     # ---------------- 刷新
     def refresh(self):
@@ -419,24 +402,21 @@ class PanelWindow(QWidget):
             size = st.get("size") or [0, 0]
             idle = st.get("idle_sec", 0)
             self.info.setText(
-                "输出 {w}×{h}    已发送 {frames} 帧\n"
-                "手机连接 {clients}    运行 {up:.0f} 秒    静止 {idle:.0f} 秒".format(
-                    w=size[0], h=size[1], frames=st.get("frames", 0),
-                    clients=st.get("clients", 0),
-                    up=st.get("uptime_sec", 0), idle=idle))
-            self.hint.setText(
-                "电脑 → 手机 %s 已连接\n手机端服务：vcam_recv.js（端口 %d）"
-                % (self.ctrl.phone_hint(), self.port_box.value()))
+                "电脑 → 手机 {h} 已连接\n"
+                "输出 {w}×{hh}    已发送 {frames} 帧    运行 {up:.0f} 秒".format(
+                    h=self.ctrl.phone_hint(),
+                    w=size[0], hh=size[1], frames=st.get("frames", 0),
+                    up=st.get("uptime_sec", 0)))
         else:
             if st.get("auto_stopped"):
                 self.info.setText("已自动停止：" +
                                   (self.ctrl.last_error or "画面长时间无变化"))
             else:
                 self.info.setText("—")
-            if self._restore_left >= 0 and self._restore_timer.isActive():
+            if self._restore_timer.isActive():
                 pass      # 倒计时正在跑，保留它的文案
-            else:
-                self.hint.setText("确认手机已运行 vcam_recv.js，且与本机网络互通")
+            elif not st.get("auto_stopped"):
+                self.info.setText("未启动")
 
     def closeEvent(self, ev):
         self.frame.close()
