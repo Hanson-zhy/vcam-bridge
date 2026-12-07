@@ -15,8 +15,8 @@ Qt 绑定兼容层。
 BINDING = None
 
 try:
-    from PySide2.QtCore import Qt, QTimer, QPoint, QSize, Signal, QObject
-    from PySide2.QtGui import QColor, QIcon, QPainter, QPixmap, QCursor, QFont
+    from PySide2.QtCore import Qt, QTimer, QPoint, QSize, QRect, Signal, QObject
+    from PySide2.QtGui import QColor, QIcon, QPainter, QPixmap, QCursor, QFont, QRegion
     from PySide2.QtWidgets import (
         QApplication, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
         QGridLayout, QCheckBox, QSpinBox, QComboBox, QLineEdit, QToolTip,
@@ -25,8 +25,8 @@ try:
     BINDING = "PySide2"
 except ImportError:
     try:
-        from PyQt5.QtCore import Qt, QTimer, QPoint, QSize, pyqtSignal as Signal, QObject
-        from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap, QCursor, QFont
+        from PyQt5.QtCore import Qt, QTimer, QPoint, QSize, QRect, pyqtSignal as Signal, QObject
+        from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap, QCursor, QFont, QRegion
         from PyQt5.QtWidgets import (
             QApplication, QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
             QGridLayout, QCheckBox, QSpinBox, QComboBox, QLineEdit, QToolTip,

@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from qtcompat import (
-    QWidget, QPainter, QColor, QPoint, QRect, QFont, Signal,
+    QWidget, QPainter, QColor, QPoint, QRect, QRegion, QFont, Signal,
     FLAG_FRAMELESS, FLAG_STAY_ON_TOP, FLAG_TOOL, LEFT_BUTTON,
     CURSOR_SIZE_ALL, CURSOR_POINTING,
 )
@@ -80,12 +80,6 @@ class RegionFrame(QWidget):
         region = top.united(left).united(right).united(bottom)
         if not self.locked:
             region = region.united(corner)
-        # QRegion 在两种绑定里都有；用 united 拼
-        from qtcompat import Qt  # noqa: F401
-        try:
-            from PySide2.QtGui import QRegion  # type: ignore
-        except ImportError:
-            from PyQt5.QtGui import QRegion     # type: ignore
         self.setMask(QRegion(region))
 
     # ---- 绘制
