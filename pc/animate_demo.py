@@ -36,13 +36,16 @@ class AnimatedSource(object):
     pan   二维码本身从屏幕边缘缓慢平移进来（验证扫码引擎对运动的容忍度）
     """
 
-    def __init__(self, qr_path, w=W, h=H, mode="move", edge="right", speed=0.18):
+    def __init__(self, qr_path, w=W, h=H, mode="move", edge="right", speed=0.18,
+                 pause=1.0, exit_speed=None):
         self.w, self.h = w, h
         self.t0 = time.time()
         self.frames = 0
         self.mode = mode
         self.edge = edge          # pan 模式：从哪条边进来
-        self.speed = speed        # pan 模式：每秒移动画面宽/高的比例
+        self.speed = speed        # 进入阶段：每秒移动画面宽度的比例
+        self.exit_speed = exit_speed if exit_speed else speed * 2.5
+        self.pause = pause        # 停在中心的秒数
 
         qr = cv2.imread(qr_path, cv2.IMREAD_GRAYSCALE)
         if qr is None:
@@ -60,10 +63,11 @@ class AnimatedSource(object):
         """
         qs = self.qr.shape[0]
         span = qs + self.w          # 完全从一侧外到另一侧外的总行程
-        pause = 1.0
+        pause = self.pause
 
-        move_time = span / (self.w * self.speed)     # 走完全程需要多久
-        cycle = move_time * 2 + pause                # 进 + 出 + 停顿
+        move_time = span / (self.w * self.speed)          # 进入耗时
+        exit_time = span / (self.w * self.exit_speed)     # 退出耗时（更快）
+        cycle = move_time + exit_time + pause             # 进 + 停 + 出
         p = t % cycle
 
         if p < move_time:
@@ -74,7 +78,7 @@ class AnimatedSource(object):
         elif p < move_time + pause:
             dist = 0.0                                # 停在中心
         else:
-            k = (p - move_time - pause) / move_time
+            k = (p - move_time - pause) / exit_time
             k = 0.5 - 0.5 * math.cos(k * math.pi)
             dist = k * (self.w // 2 + qs // 2)        # 移出
 
@@ -245,10 +249,15 @@ def main():
     ap.add_argument("--mode", choices=["move", "pan"], default="move")
     ap.add_argument("--edge", choices=["left", "right", "top", "bottom"], default="right")
     ap.add_argument("--speed", type=float, default=0.18,
-                    help="pan 模式每秒移动画面宽度的比例")
+                    help="pan 模式进入阶段每秒移动画面宽度的比例")
+    ap.add_argument("--pause", type=float, default=1.0,
+                    help="pan 模式在画面中心停留的秒数")
+    ap.add_argument("--exit-speed", type=float, default=None,
+                    help="退出阶段的移动速度（默认是进入的 2.5 倍）")
     args = ap.parse_args()
 
-    src = AnimatedSource(args.qr, mode=args.mode, edge=args.edge, speed=args.speed)
+    src = AnimatedSource(args.qr, mode=args.mode, edge=args.edge,
+                         speed=args.speed, pause=args.pause, exit_speed=args.exit_speed)
     state = {"running": True, "clients": 0}
     srv = _Srv(("0.0.0.0", args.port), make_handler(src, args.fps, state))
     threading.Thread(target=srv.serve_forever, daemon=True).start()

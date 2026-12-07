@@ -454,50 +454,56 @@ static Orient read_orient(const char* camId) {
     return o;
 }
 
-/**
- * 共享帧是否已停止更新。
- *
- * 用途：PC 端按需推流，一旦停止（或画面长时间无变化被超时关闭），
- * 手机相机应当**恢复成真实画面**，而不是继续显示最后一帧、更不是回退成纯色。
- *
- * 判定依据是文件 mtime：
- *   now - mtime > persist.vcam.stale（默认 5 秒）→ 视为已停止
- */
-static bool frame_is_stale() {
-    struct stat st;
-    if (stat(FRAME_PATH, &st) != 0) return true;
+enum BlitResult {
+    BLIT_FAIL  = 0,   // 读不到/格式异常 → 上层回退纯色
+    BLIT_OK    = 1,   // 正常贴入
+    BLIT_STALE = 2,   // 共享帧已停更 → 上层放行真实画面
+};
 
-    int stale_sec = 5;
-    char b[PROP_VALUE_MAX] = {0};
-    if (__system_property_get("persist.vcam.stale", b) > 0) {
-        int v = atoi(b);
-        if (v >= 1 && v <= 600) stale_sec = v;
-    }
-    const time_t now = time(nullptr);
-    return (now - st.st_mtime) > stale_sec;
-}
-
-static bool blit_shared_frame(uint8_t* yp, size_t ystride,
+static BlitResult blit_shared_frame(uint8_t* yp, size_t ystride,
                               uint8_t* cbp, uint8_t* crp, size_t cstride, size_t chroma_step,
                               int dstW, int dstH, const char* camId) {
-    if (yp == nullptr || dstW <= 0 || dstH <= 0) return false;
+    if (yp == nullptr || dstW <= 0 || dstH <= 0) return BLIT_FAIL;
 
     int fd = open(FRAME_PATH, O_RDONLY);
     if (fd < 0) {
         if (should_log("nofile")) LOGI("共享帧文件打不开 %s（errno=%d）", FRAME_PATH, errno);
-        return false;
+        return BLIT_FAIL;
     }
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size < 64) {
         close(fd);
-        return false;
+        return BLIT_FAIL;
+    }
+
+    // 新鲜度：用同一个 fd 的 mtime 判断，不再单独 stat（那条路可能因
+    // 进程上下文差异而失败，导致明明在更新却判成停更）。
+    {
+        int stale_sec = 5;
+        char b[PROP_VALUE_MAX] = {0};
+        if (__system_property_get("persist.vcam.stale", b) > 0) {
+            int v = atoi(b);
+            if (v >= 1 && v <= 600) stale_sec = v;
+        }
+        const long age = (long)(time(nullptr) - st.st_mtime);
+        if (age > stale_sec) {
+            static std::atomic<int> sd{0};
+            if (sd.fetch_add(1) < 3) {
+                LOGI("停更判定: age=%ld 秒 > 阈值 %d（mtime=%ld now=%ld）",
+                     age, stale_sec, (long)st.st_mtime, (long)time(nullptr));
+            } else if (should_log("stale")) {
+                LOGI("共享帧已停更 %ld 秒，放行真实画面", age);
+            }
+            close(fd);
+            return BLIT_STALE;
+        }
     }
     const size_t fsz = (size_t)st.st_size;
     void* m = mmap(nullptr, fsz, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (m == MAP_FAILED) {
         if (should_log("mmapframe")) LOGE("共享帧 mmap 失败 errno=%d", errno);
-        return false;
+        return BLIT_FAIL;
     }
 
     bool ok = false;
@@ -632,7 +638,7 @@ static bool blit_shared_frame(uint8_t* yp, size_t ystride,
     } while (false);
 
     munmap(m, fsz);
-    return ok;
+    return ok ? BLIT_OK : BLIT_FAIL;
 }
 
 // =====================================================================
@@ -641,7 +647,8 @@ static bool blit_shared_frame(uint8_t* yp, size_t ystride,
 // 唯一入口。任何拿不准的情况都原样返回 anwb —— 绝不返回自建对象，
 // 那是把相机管线搞坏的直接原因。
 // =====================================================================
-ANWB* paint(ANWB* anwb, void* window, const char* camId) {
+ANWB* paint(ANWB* anwb, void* window, const char* camId, bool* didPaint = nullptr) {
+    if (didPaint) *didPaint = false;
     if (anwb == nullptr) return anwb;
     const int w = anwb->width;
     const int h = anwb->height;
@@ -706,22 +713,22 @@ ANWB* paint(ANWB* anwb, void* window, const char* camId) {
         return anwb;
     }
 
-    // 共享帧已停止更新（PC 端按需推流已关闭）→ 恢复真实画面，
-    // 不写任何像素，让相机按原样输出。
-    if (frame_is_stale()) {
-        if (should_log("stale")) LOGI("共享帧已停更，放行真实画面（相机恢复正常）");
+    // 贴入真实画面。三态结果：
+    //   BLIT_STALE → 共享帧已停更，放行真实画面（不写像素）
+    //   BLIT_OK    → 正常贴入
+    //   BLIT_FAIL  → 内容异常，回退纯色（明显提示，不是黑屏）
+    uint8_t* yp = (uint8_t*)yc.y;
+    const BlitResult br = blit_shared_frame(yp, yc.ystride,
+                                            (uint8_t*)yc.cb, (uint8_t*)yc.cr,
+                                            yc.cstride, yc.chroma_step, w, h, camId);
+    if (br == BLIT_STALE) {
         g_gb_unlock(gbStorage);
         g_gb_dtor(gbStorage);
         munmap(gbStorage, 2048);
-        return anwb;
+        return anwb;          // didPaint 保持 false
     }
-
-    // 贴入真实画面；拿到共享帧但内容异常时才回退纯色（明显提示，不是黑屏）
-    uint8_t* yp = (uint8_t*)yc.y;
-    const bool blitted = blit_shared_frame(yp, yc.ystride,
-                                           (uint8_t*)yc.cb, (uint8_t*)yc.cr,
-                                           yc.cstride, yc.chroma_step, w, h, camId);
-    if (!blitted) {
+    if (didPaint) *didPaint = true;
+    if (br != BLIT_OK) {
         const uint8_t yVal = 150;   // 鲜艳绿：链路未通时的明显提示
         for (int r = 0; r < h; ++r) {
             memset(yp + (size_t)r * yc.ystride, yVal, (size_t)w);
@@ -828,13 +835,19 @@ static void paint_one_buffer_at_callback(const void* handlePtr, const CallbackSt
     fake.handle = handlePtr;
     fake.usage  = USAGE_SW_RW;
 
-    paint(&fake, nullptr, camId);
-    g_cbLastPaintNs.store(now_ns());   // 标记回调层健康，流层据此让路
+    bool painted = false;
+    paint(&fake, nullptr, camId, &painted);
+    // 只有真的写了像素才算「回调层健康」。否则（例如共享帧停更放行）
+    // 不能让流层误以为回调层在干活而永久让路。
+    if (painted) g_cbLastPaintNs.store(now_ns());
 
     static std::atomic<uint32_t> cnt{0};
+    static std::atomic<uint32_t> wrote{0};
     uint32_t n = cnt.fetch_add(1) + 1;
+    const uint32_t wcount = painted ? (wrote.fetch_add(1) + 1) : wrote.load();
     if (n == 1 || n % 120 == 0) {
-        LOGI("回调层已处理第 %u 帧 %dx%d fmt=0x%x", n, w, hgt, fmt);
+        LOGI("回调层已处理第 %u 帧 %dx%d fmt=0x%x（其中写入 %u 帧）",
+             n, w, hgt, fmt, wcount);
     }
 }
 
