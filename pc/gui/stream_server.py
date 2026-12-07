@@ -141,7 +141,15 @@ class ScreenSource(object):
         try:
             from PIL import Image, ImageDraw, ImageFont
         except ImportError:
-            return canvas   # 没装 PIL 就静默跳过，不影响主流程
+            # 曾经这里是静默 return，结果「勾了时钟/心跳条却没有显示」
+            # 排查了半天才发现是打包时漏装 Pillow。改成只报一次的显式警告。
+            if not getattr(self, "_pil_warned", False):
+                self._pil_warned = True
+                import sys
+                print("[warn] 未安装 Pillow，叠加信息（时钟/心跳条/文字）不会绘制。"
+                      " 请 pip install Pillow 或使用已打包的 EXE。",
+                      file=sys.stderr)
+            return canvas
 
         ch, cw = canvas.shape[0], canvas.shape[1]
         img = Image.fromarray(canvas)

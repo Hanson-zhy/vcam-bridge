@@ -2,7 +2,7 @@
 """在 Windows 上把控制台打包成单文件 EXE。
 
 用法（Windows）：
-    pip install pyinstaller PySide2==5.15.2.1 numpy mss
+    pip install pyinstaller PySide2==5.15.2.1 numpy mss Pillow
     python build_exe.py
 
 产物：dist/VCamConsole.exe
@@ -39,6 +39,11 @@ def main():
         # mss / PIL 之类的隐藏导入
         "--hidden-import", "mss",
         "--hidden-import", "numpy",
+        # 叠加信息（时钟/心跳条/文字）依赖 Pillow；漏了它会静默不画
+        "--hidden-import", "PIL",
+        "--hidden-import", "PIL.Image",
+        "--hidden-import", "PIL.ImageDraw",
+        "--hidden-import", "PIL.ImageFont",
         "--hidden-import", "PySide2.QtCore",
         "--hidden-import", "PySide2.QtGui",
         "--hidden-import", "PySide2.QtWidgets",

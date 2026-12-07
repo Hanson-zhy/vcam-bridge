@@ -49,7 +49,7 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: |
           python -m pip install --upgrade pip
-          python -m pip install PySide2==5.15.2.1 numpy mss pyinstaller==5.13.2
+          python -m pip install PySide2==5.15.2.1 numpy mss Pillow pyinstaller==5.13.2
 
       # 打包前先做导入预检：把每个模块都 import 一遍。
       # 这能抓住「qtcompat 里没导出某个类」这类只在运行时才暴露的错误
@@ -63,6 +63,7 @@ jobs:
           python -c "import qtcompat; print('binding =', qtcompat.BINDING)"
           python -c "import theme, controller, netutil, ui_frame, ui_strip, ui_panel"
           python -c "import main"
+          python -c "from PIL import Image, ImageDraw, ImageFont; print('Pillow OK')"
           echo "all modules import OK"
 
       - name: Build EXE
