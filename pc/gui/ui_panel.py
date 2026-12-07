@@ -120,10 +120,10 @@ class PanelWindow(QWidget):
         grid.addWidget(_dim("输出尺寸"), 1, 0)
         self.size_box = QComboBox()
         for label, w, h in (
-            ("1280 × 720（推荐）", 1280, 720),
-            ("960 × 540（省带宽）", 960, 540),
-            ("640 × 480（最快）", 640, 480),
-            ("1920 × 1080（清晰）", 1920, 1080),
+            ("1280 × 720", 1280, 720),
+            ("960 × 540", 960, 540),
+            ("640 × 480", 640, 480),
+            ("1920 × 1080", 1920, 1080),
         ):
             self.size_box.addItem(label, (w, h))
         grid.addWidget(self.size_box, 1, 1)
@@ -152,7 +152,7 @@ class PanelWindow(QWidget):
         nrow.setSpacing(8)
         self.ip_box = QComboBox()
         self.ip_box.setEditable(True)          # 允许手动输入手机 IP
-        self.ip_box.setToolTip("填手机的 IP（电脑会主动连到这个地址）")
+        self.ip_box.setToolTip("手机的 IP")
         # 这里要填的是**手机**地址，预填本机 IP 会把人误导（看到自己的地址
         # 以为是手机的）。默认留空，用占位文字说明该填什么。
         self.ip_box.addItem("")
@@ -167,7 +167,7 @@ class PanelWindow(QWidget):
         self.port_box.setValue(ctrl.phone_port)
         self.port_box.setFixedWidth(78)
         self.port_box.setEnabled(False)
-        self.port_box.setToolTip("手机端 vcam_recv.js 监听的固定端口（不可修改）")
+        self.port_box.setToolTip("固定端口，不可修改")
         nrow.addWidget(self.port_box)
 
         self.refresh_ip_btn = QPushButton("刷新")
@@ -181,7 +181,7 @@ class PanelWindow(QWidget):
         srow2.setSpacing(8)
         self.scan_btn = QPushButton("扫描手机")
         self.scan_btn.setCursor(CURSOR_POINTING)
-        self.scan_btn.setToolTip("扫描当前 IP 所在网段里开着 5555 端口（adb）的设备")
+        self.scan_btn.setToolTip("扫同一网段里开着 5555 的设备")
         self.scan_btn.clicked.connect(self._scan_phone)
         srow2.addWidget(self.scan_btn, 1)
         root.addLayout(srow2)
@@ -326,7 +326,7 @@ class PanelWindow(QWidget):
     def _scan_done(self, results):
         self.scan_btn.setEnabled(True)
         if not results:
-            self.scan_label.setText("没找到开 5555 的设备（手机可能没连同一网络）")
+            self.scan_label.setText("没找到开 5555 的设备")
             return
         lines = ["找到 %d 台：" % len(results)]
         for ip, ms in results[:6]:
