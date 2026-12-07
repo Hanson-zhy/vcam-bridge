@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" font-family="WenQuanYi Zen Hei, Noto Sans CJK SC, Microsoft YaHei, sans-serif" width="500" height="700" viewBox="0 0 500 700">
+  <defs>
+    <style>
+      .bg{fill:#1c1f26}
+      .soft{fill:#242833}
+      .hover{fill:#2f3542}
+      .border{fill:none;stroke:#343a46;stroke-width:1}
+      .fg{fill:#e6e9ef;font-family:"WenQuanYi Zen Hei","Noto Sans CJK SC","Microsoft YaHei",sans-serif}
+      .dim{fill:#8b93a3;font-family:"WenQuanYi Zen Hei","Noto Sans CJK SC","Microsoft YaHei",sans-serif}
+      .accent{fill:#3d9df3}
+      .ok{fill:#3ddc84}
+      .warn{fill:#ffb340}
+      .idle{fill:#5a6172}
+      .sep{stroke:#343a46;stroke-width:1}
+      .btn{fill:#242833;stroke:#343a46;stroke-width:1}
+      .primary{fill:#3d9df3}
+      .input{fill:#242833;stroke:#343a46;stroke-width:1}
+    </style>
+  </defs>
+
+  <!-- 外框（普通系统窗口：带标题栏） -->
+  <rect x="10" y="10" width="480" height="680" rx="8" class="bg border"/>
+
+  <!-- 系统标题栏 -->
+  <rect x="11" y="11" width="478" height="32" rx="7" fill="#242833"/>
+  <text x="26" y="32" font-size="12" class="dim">VCam 控制台</text>
+  <circle cx="452" cy="27" r="5" fill="#5a6172"/>
+  <circle cx="470" cy="27" r="5" fill="#5a6172"/>
+
+  <!-- 内容区 -->
+  <text x="30" y="72" font-size="15" font-weight="600" class="fg">VCam 控制台</text>
+  <rect x="392" y="60" width="14" height="14" rx="3" fill="#242833" stroke="#343a46"/>
+  <text x="412" y="72" font-size="12" class="dim">置顶</text>
+
+  <!-- 状态行 -->
+  <circle cx="36" cy="98" r="5" class="ok"/>
+  <text x="50" y="103" font-size="12.5" font-weight="600" class="fg">手机已连接，正在推流</text>
+
+  <line x1="30" y1="120" x2="468" y2="120" class="sep"/>
+
+  <!-- 取景区 -->
+  <text x="30" y="144" font-size="11.5" class="dim">取景区</text>
+  <rect x="30" y="154" width="252" height="34" rx="6" class="btn"/>
+  <text x="46" y="176" font-size="12" class="fg">隐藏取景框</text>
+  <rect x="296" y="162" width="14" height="14" rx="3" class="primary"/>
+  <path d="M299.5 169 l2.8 2.8 l5.4 -6" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="318" y="176" font-size="12" class="fg">锁定尺寸</text>
+  <text x="30" y="206" font-size="11" class="dim">取景区 620, 340  ·  560 × 400</text>
+
+  <line x1="30" y1="222" x2="468" y2="222" class="sep"/>
+
+  <!-- 输出 -->
+  <text x="30" y="246" font-size="11.5" class="dim">输出</text>
+
+  <text x="30" y="272" font-size="11.5" class="dim">端口</text>
+  <rect x="66" y="258" width="118" height="28" rx="5" class="input"/>
+  <text x="78" y="277" font-size="12" class="fg">8040</text>
+
+  <text x="204" y="272" font-size="11.5" class="dim">帧率</text>
+  <rect x="240" y="258" width="118" height="28" rx="5" class="input"/>
+  <text x="252" y="277" font-size="12" class="fg">15 fps</text>
+
+  <text x="30" y="312" font-size="11.5" class="dim">输出尺寸</text>
+  <rect x="94" y="298" width="264" height="28" rx="5" class="input"/>
+  <text x="106" y="317" font-size="12" class="fg">1280 × 720（推荐）</text>
+  <path d="M344 309 l5 5 l5 -5" stroke="#8b93a3" stroke-width="1.5" fill="none"/>
+
+  <text x="30" y="352" font-size="11.5" class="dim">无变化超时</text>
+  <rect x="108" y="338" width="88" height="28" rx="5" class="input"/>
+  <text x="120" y="357" font-size="12" class="fg">60 秒</text>
+  <text x="206" y="357" font-size="11" class="dim">（0 = 不超时）</text>
+
+  <text x="30" y="392" font-size="11.5" class="dim">手机端恢复延迟</text>
+  <rect x="140" y="378" width="72" height="28" rx="5" class="input"/>
+  <text x="152" y="397" font-size="12" class="fg">5 秒</text>
+  <text x="222" y="397" font-size="11" class="dim">（与手机属性一致）</text>
+
+  <line x1="30" y1="422" x2="468" y2="422" class="sep"/>
+
+  <!-- 网络 -->
+  <text x="30" y="446" font-size="11.5" class="dim">手机要连的地址</text>
+  <rect x="30" y="456" width="356" height="30" rx="5" class="input"/>
+  <text x="42" y="476" font-size="12" class="fg">192.168.1.23</text>
+  <rect x="394" y="456" width="74" height="30" rx="5" class="btn"/>
+  <text x="412" y="476" font-size="12" class="fg">刷新</text>
+
+  <rect x="30" y="496" width="438" height="32" rx="6" class="btn"/>
+  <text x="222" y="517" font-size="12" class="fg">扫描手机</text>
+
+  <text x="30" y="548" font-size="11" class="dim">找到 1 台：192.168.1.45  (12 ms)</text>
+
+  <line x1="30" y1="562" x2="468" y2="562" class="sep"/>
+
+  <!-- 附加信息 -->
+  <text x="30" y="586" font-size="11.5" class="dim">附加信息（默认全部关闭）</text>
+  <rect x="30" y="596" width="14" height="14" rx="3" fill="#242833" stroke="#343a46"/>
+  <text x="52" y="607" font-size="11.5" class="dim">时钟</text>
+  <rect x="102" y="596" width="14" height="14" rx="3" fill="#242833" stroke="#343a46"/>
+  <text x="124" y="607" font-size="11.5" class="dim">心跳条</text>
+  <rect x="30" y="620" width="438" height="28" rx="5" class="input"/>
+  <text x="42" y="639" font-size="11.5" fill="#5a6172">二维码旁边的自定义文字（留空则不显示）</text>
+
+  <!-- 按钮 -->
+  <rect x="30" y="660" width="292" height="36" rx="7" class="primary"/>
+  <text x="152" y="683" font-size="12.5" font-weight="600" fill="#fff">停止推流</text>
+  <rect x="330" y="660" width="138" height="36" rx="7" class="btn"/>
+  <text x="368" y="683" font-size="12.5" class="fg">切换长条</text>
+</svg>

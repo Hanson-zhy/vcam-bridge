@@ -6,6 +6,9 @@ name: Build Windows EXE
 # 为什么用 Python 3.8：Windows 7 最高只支持到 3.8。
 # 为什么要两份：机房可能是 32 位 Win7，x64 的 EXE 在 32 位系统上跑不起来。
 
+permissions:
+  contents: write        # 发布 Release 需要
+
 on:
   push:
     paths:
@@ -76,3 +79,14 @@ jobs:
           name: vcam-console-${{ matrix.arch }}
           path: pc/gui/dist/VCamConsole-${{ matrix.arch }}.exe
           if-no-files-found: error
+
+      # 追加到同一个 Release（与手机端模块构建共用 commit tag）
+      - name: Publish to Release (prerelease)
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.sha }}
+          name: 测试版 ${{ github.sha }}
+          prerelease: true
+          generate_release_notes: false
+          files: pc/gui/dist/VCamConsole-${{ matrix.arch }}.exe
