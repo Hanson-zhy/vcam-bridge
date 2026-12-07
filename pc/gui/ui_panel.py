@@ -147,7 +147,7 @@ class PanelWindow(QWidget):
         root.addWidget(_sep())
 
         # ---------------- 网络
-        root.addWidget(self._section("手机地址（电脑主动连过去）"))
+        root.addWidget(self._section("手机地址"))
         nrow = QHBoxLayout()
         nrow.setSpacing(8)
         self.ip_box = QComboBox()
@@ -191,9 +191,32 @@ class PanelWindow(QWidget):
         self.scan_label.setWordWrap(True)
         root.addWidget(self.scan_label)
 
-        # ---------------- 附加信息：界面不再暴露
-        # 时钟 / 心跳条 / 自定义文字 仍然保留在 controller 里（默认全关），
-        # 但按钮从界面上去掉，避免干扰。需要时可直接改 controller.overlay。
+        root.addWidget(_sep())
+
+        # ---------------- 附加信息
+        # 三个装饰项默认全部关闭。标题不再带括号说明，避免界面啰嗦。
+        root.addWidget(self._section("附加信息"))
+        orow = QHBoxLayout()
+        orow.setSpacing(14)
+        self.clock_box = QCheckBox("时钟")
+        self.clock_box.setChecked(False)
+        self.clock_box.toggled.connect(self._on_overlay)
+        orow.addWidget(self.clock_box)
+
+        self.beat_box = QCheckBox("心跳条")
+        self.beat_box.setChecked(False)
+        self.beat_box.toggled.connect(self._on_overlay)
+        orow.addWidget(self.beat_box)
+        orow.addStretch(1)
+        root.addLayout(orow)
+
+        trow = QHBoxLayout()
+        trow.setSpacing(8)
+        self.text_box = QLineEdit()
+        self.text_box.setPlaceholderText("二维码旁边的自定义文字，留空则不显示")
+        self.text_box.textChanged.connect(self._on_overlay)
+        trow.addWidget(self.text_box, 1)
+        root.addLayout(trow)
 
         root.addWidget(_sep())
 
