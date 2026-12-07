@@ -84,6 +84,17 @@ jobs:
       - name: Build native
         run: cmake --build build-native -j"$(nproc)" 2>&1 | tail -30
 
+      # 去掉调试符号：未 strip 的库带 debug_info 有 500 KB+，
+      # 而运行时完全用不到（模块里只要机器码）。
+      - name: Strip native library
+        run: |
+          STRIP="$ANDROID_HOME/ndk/26.1.10909125/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          before=$(stat -c%s build-native/libvcam.so)
+          "$STRIP" --strip-unneeded build-native/libvcam.so
+          "$STRIP" --strip-unneeded build-native/vcam_inject
+          after=$(stat -c%s build-native/libvcam.so)
+          echo "libvcam.so: $before -> $after bytes"
+
       - name: Show artifacts
         run: |
           find build-native -maxdepth 1 -type f | xargs ls -la
