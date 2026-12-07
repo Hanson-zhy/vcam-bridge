@@ -117,7 +117,7 @@ class StatusPopup(QWidget):
                 "已发送 {frames} 帧    {up:.0f} 秒".format(
                     w=size[0], h=size[1], clients=st.get("clients", 0),
                     frames=st.get("frames", 0), up=st.get("uptime_sec", 0)))
-            self.hint.setText("手机填 " + self.ctrl.phone_hint())
+            self.hint.setText("目标 " + self.ctrl.phone_hint())
         else:
             self.body.setText("推流未启动")
             self.hint.setText("")
@@ -245,7 +245,8 @@ class StripWindow(QWidget):
         if self.ctrl.running:
             self.ctrl.stop()
         else:
-            self.ctrl.start()
+            # 手机地址在矩形控制台里配置，这里沿用
+            self.ctrl.start(phone_host=self.ctrl.phone_host or None)
 
     def refresh(self):
         key, text = self.ctrl.health()

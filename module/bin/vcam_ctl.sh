@@ -26,18 +26,18 @@ MODDIR=${BINDIR%/*}
 SELF=$BINDIR/$(basename "$0")
 
 SERVICE=$MODDIR/service.sh
-FEED=$MODDIR/bin/vcam_feed.js
+RECV=$MODDIR/bin/vcam_recv.js
 INJ=$MODDIR/bin/vcam_inject
 SO=/system/lib64/libvcam.so
 
 LOG=/data/adb/vcam_bridge.log
-FEED_LOG=/data/adb/vcam_feed.log
+RECV_LOG=/data/adb/vcam_recv.log
 PID_WATCHDOG=/data/adb/vcam_bridge.watchdog.pid
-PID_FEED=/data/adb/vcam_bridge.feed.pid
+PID_RECV=/data/adb/vcam_bridge.feed.pid
 FRAME=/data/misc/cameraserver/vcam_frame.i420
 
 CHECK_SECS=3
-FEED_PORT=8001
+RECV_PORT=8400
 FRAME_STALE_SECS=10     # 共享帧超过这个秒数没更新，就当拉流链断了
 
 # ---------------------------------------------------------------- 小工具
@@ -79,8 +79,8 @@ watchdog_live() {
 }
 
 feed_live() {
-    _f=$(read_pid "$PID_FEED") || return 1
-    pid_matches "$_f" "vcam_feed.js" || return 1
+    _f=$(read_pid "$PID_RECV") || return 1
+    pid_matches "$_f" "vcam_recv.js" || return 1
     printf '%s' "$_f"
 }
 
@@ -199,7 +199,7 @@ start_all() {
         if [ -z "$_pc" ]; then
             say "  · 拉流器未启动（persist.vcam.pc 为空，属正常；相机显示旧帧/绿色兜底）"
         else
-            err "拉流器没起来（PC=$_pc），看 $FEED_LOG"
+            err "拉流器没起来（PC=$_pc），看 $RECV_LOG"
             _rc=1
         fi
     fi
@@ -262,16 +262,16 @@ stop_all() {
     else
         say "  · 拉流器：未运行"
     fi
-    rm -f "$PID_FEED"
+    rm -f "$PID_RECV"
 
     # ---- 兜底：pidfile 丢了但进程还在（比如手工 nohup 起的） ----
     #
-    # 只认「node <本模块的 vcam_feed.js> ...」这一种形态：pgrep -f 是按整条
-    # 命令行匹配的，如果直接 kill 掉所有命中 "vcam_feed.js" 的进程，就会连
-    # 用户正在 `vim vcam_feed.js`、或者命令行里恰好带了这串字的 shell 一起
+    # 只认「node <本模块的 vcam_recv.js> ...」这一种形态：pgrep -f 是按整条
+    # 命令行匹配的，如果直接 kill 掉所有命中 "vcam_recv.js" 的进程，就会连
+    # 用户正在 `vim vcam_recv.js`、或者命令行里恰好带了这串字的 shell 一起
     # 收掉（本机测试时真的把自己的 shell 杀了）。
     if command -v pgrep >/dev/null 2>&1; then
-        for _p in $(pgrep -f 'vcam_feed\.js' 2>/dev/null); do
+        for _p in $(pgrep -f 'vcam_recv\.js' 2>/dev/null); do
             [ "$_p" = "$$" ] && continue
             _a1=$(tr '\0' '\n' < "/proc/$_p/cmdline" 2>/dev/null | sed -n 1p)
             _a2=$(tr '\0' '\n' < "/proc/$_p/cmdline" 2>/dev/null | sed -n 2p)
@@ -280,7 +280,7 @@ stop_all() {
                 *) continue ;;
             esac
             case "$_a2" in
-                *vcam_feed.js) ;;
+                *vcam_recv.js) ;;
                 *) continue ;;
             esac
             say "  · 还有拉流器残留：pid $_p，一并收掉"
@@ -394,7 +394,7 @@ status_all() {
         say "  共享帧      : 不存在（$FRAME）"
     fi
 
-    say "  帧端点      : http://127.0.0.1:$FEED_PORT/frame.yuv（拉流器在跑时可用）"
+    say "  帧端点      : http://127.0.0.1:$RECV_PORT/frame.yuv（拉流器在跑时可用）"
 
     if [ -n "$PC" ] && [ -n "$F" ] && [ "$FRESH" != "1" ]; then
         if [ "$FRAME_SMALL" = "1" ]; then
@@ -438,7 +438,7 @@ status_all() {
         return 0
     else
         say "  结论        : [异常] $PROBLEMS"
-        say "  下一步      : $SELF restart；仍不行就 tail -n 50 $LOG 和 $FEED_LOG"
+        say "  下一步      : $SELF restart；仍不行就 tail -n 50 $LOG 和 $RECV_LOG"
         return 1
     fi
 }

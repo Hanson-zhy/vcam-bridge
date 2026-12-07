@@ -110,10 +110,12 @@ class PanelWindow(QWidget):
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
 
-        grid.addWidget(_dim("端口"), 0, 0)
+        grid.addWidget(_dim("手机端口"), 0, 0)
         self.port_box = QSpinBox()
-        self.port_box.setRange(1024, 65535)
-        self.port_box.setValue(ctrl.port)
+        self.port_box.setRange(1, 65535)
+        self.port_box.setValue(ctrl.phone_port)
+        self.port_box.setEnabled(False)        # 手机端固定端口，暂不开放修改
+        self.port_box.setToolTip("手机端 vcam_recv.js 监听的固定端口")
         grid.addWidget(self.port_box, 0, 1)
 
         grid.addWidget(_dim("帧率"), 0, 2)
@@ -157,12 +159,13 @@ class PanelWindow(QWidget):
         root.addWidget(_sep())
 
         # ---------------- 网络
-        root.addWidget(self._section("手机要连的地址"))
+        root.addWidget(self._section("手机地址（电脑主动连过去）"))
         nrow = QHBoxLayout()
         nrow.setSpacing(8)
         self.ip_box = QComboBox()
-        self.ip_box.setEditable(True)          # 允许手动输入
-        for ip in netutil.list_local_ips():
+        self.ip_box.setEditable(True)          # 允许手动输入手机 IP
+        self.ip_box.setToolTip("填手机的 IP（电脑会主动连到这个地址）")
+        for ip in netutil.list_local_ips():    # 先放本机地址方便对照
             self.ip_box.addItem(ip)
         nrow.addWidget(self.ip_box, 1)
 
@@ -334,14 +337,15 @@ class PanelWindow(QWidget):
             self._start_restore_countdown()
             return
         w, h = self.size_box.currentData()
+        host = self.ip_box.currentText().strip()
         ok = self.ctrl.start(
+            phone_host=host,
             port=self.port_box.value(),
             fps=self.fps_box.value(),
             max_w=w, max_h=h,
             monitor=0,
+            idle_timeout=self.idle_box.value(),
         )
-        if self.ctrl.server is not None:
-            self.ctrl.server.idle_timeout = self.idle_box.value()
         if not ok and self.ctrl.last_error:
             self.info.setText("启动失败：" + self.ctrl.last_error)
 
@@ -391,7 +395,7 @@ class PanelWindow(QWidget):
         self.toggle_btn.style().unpolish(self.toggle_btn)
         self.toggle_btn.style().polish(self.toggle_btn)
 
-        for w in (self.port_box, self.fps_box, self.size_box, self.idle_box):
+        for w in (self.fps_box, self.size_box, self.idle_box):
             w.setEnabled(not self.ctrl.running)
 
         st = self.ctrl.status()
@@ -404,9 +408,9 @@ class PanelWindow(QWidget):
                     w=size[0], h=size[1], frames=st.get("frames", 0),
                     clients=st.get("clients", 0),
                     up=st.get("uptime_sec", 0), idle=idle))
-            host = self.ip_box.currentText().strip()
-            self.hint.setText("手机端设置：\nsetprop persist.vcam.pc %s:%d"
-                              % (host, self.port_box.value()))
+            self.hint.setText(
+                "电脑 → 手机 %s 已连接\n手机端服务：vcam_recv.js（端口 %d）"
+                % (self.ctrl.phone_hint(), self.port_box.value()))
         else:
             if st.get("auto_stopped"):
                 self.info.setText("已自动停止：" +
@@ -416,7 +420,7 @@ class PanelWindow(QWidget):
             if self._restore_left >= 0 and self._restore_timer.isActive():
                 pass      # 倒计时正在跑，保留它的文案
             else:
-                self.hint.setText("启动后这里会显示手机端要填的地址")
+                self.hint.setText("确认手机已运行 vcam_recv.js，且与本机网络互通")
 
     def closeEvent(self, ev):
         self.frame.close()

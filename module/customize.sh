@@ -35,7 +35,7 @@ if [ -f "$MODPATH/bin/vcam_ctl.sh" ]; then
 else
     ui_print "! bin/vcam_ctl.sh 未随包提供（CI 打包漏拷？），手动启停不可用"
 fi
-[ -f "$MODPATH/bin/vcam_feed.js" ] && chmod 0755 "$MODPATH/bin/vcam_feed.js"
+[ -f "$MODPATH/bin/vcam_recv.js" ] && chmod 0755 "$MODPATH/bin/vcam_recv.js"
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/bin/vcam_inject" 0 0 0755
@@ -44,7 +44,7 @@ set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 # set_perm_recursive 会把上面 chmod 过的 bin/* 重置成 0644，所以这两个要放它后面
 [ -f "$MODPATH/bin/vcam_ctl.sh" ] && set_perm "$MODPATH/bin/vcam_ctl.sh" 0 0 0755
-[ -f "$MODPATH/bin/vcam_feed.js" ] && set_perm "$MODPATH/bin/vcam_feed.js" 0 0 0755
+[ -f "$MODPATH/bin/vcam_recv.js" ] && set_perm "$MODPATH/bin/vcam_recv.js" 0 0 0755
 
 ui_print "- 安装完成，重启生效"
 ui_print "- 开机后查看注入日志："

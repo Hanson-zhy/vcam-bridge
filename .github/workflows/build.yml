@@ -113,8 +113,14 @@ jobs:
           chmod 0755 "$M/bin/vcam_inject"
 
           # 帧拉流器（Node 脚本，由 service.sh 在后台启动）
-          cp module/bin/vcam_feed.js "$M/bin/vcam_feed.js"
-          chmod 0755 "$M/bin/vcam_feed.js"
+          cp module/bin/vcam_recv.js "$M/bin/vcam_recv.js"
+          chmod 0755 "$M/bin/vcam_recv.js"
+
+          # 旧版拉流器（电脑→手机的旧方向），保留以便回退
+          if [ -f module/bin/vcam_feed.js ]; then
+            cp module/bin/vcam_feed.js "$M/bin/vcam_feed.js"
+            chmod 0755 "$M/bin/vcam_feed.js"
+          fi
 
           # 手动控制脚本（start/stop/status/restart）
           cp module/bin/vcam_ctl.sh "$M/bin/vcam_ctl.sh"

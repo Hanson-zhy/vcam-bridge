@@ -1,0 +1,211 @@
+# -*- coding: utf-8 -*-
+"""PC 侧推送客户端。
+
+方向：**电脑主动连手机**，把帧推进去。
+
+为什么反转：电脑 IP 经常变（换网络、DHCP 重分配），手机地址相对固定。
+让地址不稳定的一方当客户端，只需在电脑上改一个 IP，
+不用每次去手机上改配置。
+
+协议与原来一致，只是方向相反：
+    "VCAM" | w(u32 LE) | h(u32 LE) | fmt(u32 LE = 1) | Y | U | V
+
+Python 3.8 兼容（Windows 7 上限）。
+"""
+
+from __future__ import annotations
+
+import socket
+import threading
+import time
+
+# 手机端固定监听端口（手机侧 vcam_recv.js 的默认值）
+PHONE_PORT = 8400
+
+# 重连退避（秒）：1,2,4,8,8,8...
+RECONNECT_STEPS = [1.0, 2.0, 4.0, 8.0]
+
+
+class PhonePusher(object):
+    """把 ScreenSource 产出的帧推到手机。"""
+
+    def __init__(self, host, port=PHONE_PORT, source=None, fps=15.0,
+                 idle_timeout=60):
+        self.host = host
+        self.port = int(port)
+        self.source = source
+        self.fps = float(fps)
+        self.idle_timeout = int(idle_timeout)
+
+        self._sock = None
+        self._thread = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+
+        self.running = False
+        self.connected = False
+        self.frames_sent = 0
+        self.bytes_sent = 0
+        self.started_at = 0.0
+        self.errors = []
+        self.last_error = ""
+
+        # 空闲检测：画面长时间不变就自动停
+        self.idle_sec = 0.0
+        self.auto_stopped = False
+        self._last_sig = None
+        self._last_change_ts = 0.0
+
+    # ---------------------------------------------------------------- 生命周期
+    def start(self):
+        if self.running:
+            return
+        self.running = True
+        self.auto_stopped = False
+        self.started_at = time.time()
+        self.errors = []
+        self.last_error = ""
+        self.idle_sec = 0.0
+        self._last_sig = None
+        self._last_change_ts = time.time()
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop)
+        self._thread.daemon = True
+        self._thread.start()
+
+    def stop(self):
+        self.running = False
+        self._stop.set()
+        with self._lock:
+            if self._sock is not None:
+                try:
+                    self._sock.close()
+                except Exception:
+                    pass
+                self._sock = None
+        self.connected = False
+        self._thread = None
+
+    # ---------------------------------------------------------------- 状态
+    def status(self):
+        now = time.time()
+        src = self.source
+        return {
+            "running": self.running,
+            "connected": self.connected,
+            "target": "%s:%d" % (self.host, self.port),
+            "port": self.port,
+            "size": [getattr(src, "out_w", 0), getattr(src, "out_h", 0)],
+            "fps_target": self.fps,
+            "frames": self.frames_sent,
+            "bytes": self.bytes_sent,
+            "clients": 1 if self.connected else 0,
+            "uptime_sec": round(now - self.started_at, 1) if self.running else 0,
+            "idle_sec": round(self.idle_sec, 1),
+            "idle_timeout": self.idle_timeout,
+            "auto_stopped": self.auto_stopped,
+            "last_frame_age_sec": 0.0 if self.connected else None,
+            "errors": self.errors[-5:],
+            "region": list(src.region) if getattr(src, "region", None) else None,
+            "overlay": {
+                "clock": getattr(src.overlay, "clock", False),
+                "text": getattr(src.overlay, "text", ""),
+                "heartbeat": getattr(src.overlay, "heartbeat", False),
+            },
+        }
+
+    # ---------------------------------------------------------------- 主循环
+    def _loop(self):
+        step = 0
+        while self.running and not self._stop.is_set():
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(5.0)
+            try:
+                sock.connect((self.host, self.port))
+            except Exception as exc:
+                self.last_error = str(exc)
+                if step == 0 or step % 5 == 0:
+                    self.errors.append("连接失败: %s" % exc)
+                wait = RECONNECT_STEPS[min(step, len(RECONNECT_STEPS) - 1)]
+                step += 1
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+                # 分片等待，保证 stop() 能及时生效
+                self._stop.wait(wait)
+                continue
+
+            with self._lock:
+                self._sock = sock
+            self.connected = True
+            step = 0
+            self.errors.append("已连接 %s:%d" % (self.host, self.port))
+            # 连接建立后改成短超时，避免发送卡死拖住停止逻辑
+            sock.settimeout(3.0)
+
+            try:
+                self._push_loop(sock)
+            except Exception as exc:
+                self.last_error = str(exc)
+                self.errors.append("推送中断: %s" % exc)
+            finally:
+                self.connected = False
+                with self._lock:
+                    if self._sock is sock:
+                        self._sock = None
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+                self._stop.wait(1.0)
+
+    def _push_loop(self, sock):
+        interval = 1.0 / max(1.0, self.fps)
+        next_at = time.time()
+
+        while self.running and not self._stop.is_set():
+            payload = self.source.grab_i420()
+            if payload is None:
+                time.sleep(interval)
+                continue
+
+            sock.sendall(payload)
+            self.frames_sent += 1
+            self.bytes_sent += len(payload)
+
+            self._check_idle()
+            if self.auto_stopped:
+                return
+
+            next_at += interval
+            sleep_for = next_at - time.time()
+            if sleep_for > 0:
+                self._stop.wait(sleep_for)
+            else:
+                next_at = time.time()
+
+    def _check_idle(self):
+        """画面长时间无变化就自动停，避免一直占着手机相机。"""
+        if self.idle_timeout <= 0:
+            return
+        try:
+            raw = self.source._grab_raw()
+            small = raw[::max(1, raw.shape[0] // 24), ::max(1, raw.shape[1] // 24)]
+            sig = int(small.astype("int64").sum())
+        except Exception:
+            return
+
+        now = time.time()
+        if self._last_sig is None or sig != self._last_sig:
+            self._last_sig = sig
+            self._last_change_ts = now
+            self.idle_sec = 0.0
+            return
+
+        self.idle_sec = now - self._last_change_ts
+        if self.idle_sec >= self.idle_timeout:
+            self.auto_stopped = True
+            self.errors.append("画面 %d 秒无变化，已自动停止推送"
+                               % int(self.idle_sec))
+            self.stop()

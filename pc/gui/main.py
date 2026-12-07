@@ -106,21 +106,23 @@ def main():
     _install_crash_log()
     ap = argparse.ArgumentParser(description="VCam 控制台")
     ap.add_argument("--strip", action="store_true", help="直接以竖向长条模式启动")
-    ap.add_argument("--port", type=int, default=8040)
+    ap.add_argument("--phone", default="", help="手机 IP（电脑会主动连过去）")
     ap.add_argument("--fps", type=int, default=15)
     ap.add_argument("--autostart", action="store_true", help="启动后立刻开始推流")
     args = ap.parse_args()
 
-    autostart = None
-    if args.autostart:
-        autostart = {"port": args.port, "fps": args.fps,
-                     "max_w": 1280, "max_h": 720, "monitor": 0}
-
     gui = App(sys.argv[:1])
-    if args.port != 8040:
-        gui.ctrl.port = args.port
+    if args.phone:
+        gui.ctrl.phone_host = args.phone
+        gui.panel.ip_box.setEditText(args.phone)
     if args.fps != 15:
         gui.ctrl.fps = float(args.fps)
+        gui.panel.fps_box.setValue(args.fps)
+
+    autostart = None
+    if args.autostart and args.phone:
+        autostart = {"phone_host": args.phone, "fps": args.fps,
+                     "max_w": 1280, "max_h": 720, "monitor": 0}
 
     print("Qt 绑定：%s" % BINDING)
     code = gui.run(start_strip=args.strip, autostart=autostart)

@@ -1,0 +1,109 @@
+#!/data/adb/ksu/bin/node
+/*
+ * VCam 收帧服务（手机端，作为服务端）
+ *
+ * 方向：电脑主动连过来，往这里推帧。
+ * 为什么反着来：电脑的 IP 经常变（换网络、DHCP 重分配），
+ * 而手机地址相对固定；让「地址不稳定的一方」当客户端，
+ * 只需要在电脑上改一个 IP，不用每次都去手机上改配置。
+ *
+ * 协议（与 pc 端一致，只是方向相反）：
+ *   [16 字节头 "VCAM"|w|h|fmt=1] + Y 平面 + U 平面 + V 平面
+ *
+ * 落盘：写临时文件再 rename()，保证读取方（cameraserver 里的注入库）
+ * 永远读到完整帧，不会读到半帧。
+ */
+
+const net = require('node:net');
+const fs = require('node:fs');
+
+const PORT = Number(process.env.VCAM_PORT || 8400);
+const OUT = '/data/misc/cameraserver/vcam_frame.i420';
+const TMP = '/data/misc/cameraserver/vcam_frame.i420.tmp';
+const LOG = '/data/adb/vcam_recv.log';
+
+let frames = 0;
+let lastLog = 0;
+let lastError = '';
+
+function log(msg) {
+  const line = new Date().toISOString().substring(11, 19) + ' ' + msg + '\n';
+  try {
+    fs.appendFileSync(LOG, line);
+  } catch (e) { /* 日志失败不影响主流程 */ }
+}
+
+function parseFrom(buf) {
+  for (;;) {
+    if (buf.length < 16) return buf;
+    if (buf.toString('ascii', 0, 4) !== 'VCAM') {
+      // 流错位：丢一个字节重新找魔数
+      buf = buf.subarray(1);
+      continue;
+    }
+    const w = buf.readUInt32LE(4);
+    const h = buf.readUInt32LE(8);
+    const fmt = buf.readUInt32LE(12);
+    if (fmt !== 1 || w < 16 || h < 16 || w > 4096 || h > 4096) {
+      buf = buf.subarray(1);
+      continue;
+    }
+    const need = 16 + w * h + (w >> 1) * (h >> 1) * 2;
+    if (buf.length < need) return buf;
+
+    const frame = buf.subarray(0, need);
+    buf = buf.subarray(need);
+
+    try {
+      fs.writeFileSync(TMP, frame);
+      fs.renameSync(TMP, OUT);
+      frames += 1;
+      const now = Date.now();
+      if (now - lastLog > 5000) {
+        lastLog = now;
+        log(`已收 ${frames} 帧  ${w}x${h}  ${(need / 1024).toFixed(0)}KB`);
+      }
+    } catch (e) {
+      lastError = e.message;
+      log('写入失败: ' + e.message);
+    }
+  }
+}
+
+const server = net.createServer((sock) => {
+  const peer = `${sock.remoteAddress}:${sock.remotePort}`;
+  log(`电脑已连接 ${peer}`);
+  let buf = Buffer.alloc(0);
+
+  sock.on('data', (chunk) => {
+    buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+    try {
+      buf = parseFrom(buf);
+    } catch (e) {
+      lastError = e.message;
+      log('解析异常: ' + e.message);
+    }
+  });
+
+  sock.on('error', (e) => {
+    lastError = e.message;
+    log(`连接错误 ${peer}: ${e.message}`);
+  });
+
+  sock.on('close', () => {
+    log(`电脑断开 ${peer}（本轮共收 ${frames} 帧）`);
+    buf = null;
+  });
+});
+
+server.on('error', (e) => {
+  log('监听失败: ' + e.message);
+  process.exit(1);
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  log(`收帧服务已启动，监听 0.0.0.0:${PORT}，写入 ${OUT}`);
+});
+
+process.on('SIGTERM', () => { server.close(); process.exit(0); });
+process.on('SIGINT', () => { server.close(); process.exit(0); });

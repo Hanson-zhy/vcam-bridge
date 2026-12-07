@@ -1,21 +1,29 @@
 # -*- coding: utf-8 -*-
-"""串起推流服务与界面的控制器。两个窗口共用同一个实例。"""
+"""串起推送客户端与界面的控制器。两个窗口共用同一个实例。
+
+方向约定：**电脑主动连手机**。
+电脑 IP 常变，手机地址相对固定，所以让电脑当客户端——
+换网络时只需在界面上改一个手机 IP。
+
+配置里：
+    ctrl.phone_host  = 手机 IP（界面上的那个输入框）
+    ctrl.phone_port  = 手机端固定端口（8400，暂不开放修改）
+"""
 
 from __future__ import annotations
 
 import socket
-import threading
 
 from qtcompat import QObject, QTimer, Signal
 
-from stream_server import FrameServer
+from push_client import PhonePusher, PHONE_PORT
+from stream_server import ScreenSource
 
 
 def local_ip():
-    """取本机在局域网里的地址（手机要填这个）。"""
+    """取本机在局域网里的地址（排查网络时用）。"""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        # 不真的发包，只让内核选一条到外网的路由
         s.connect(("8.8.8.8", 80))
         return s.getsockname()[0]
     except Exception:
@@ -28,88 +36,97 @@ def local_ip():
 
 
 class Controller(QObject):
-    """状态变化的唯一来源。界面只读它的属性、连它的信号。"""
-
     stateChanged = Signal()
 
     def __init__(self, parent=None):
         QObject.__init__(self, parent)
-        self.server = None
-        self.port = 8040
+        self.pusher = None
+        self.source = None
+
+        # 目标手机
+        self.phone_host = ""
+        self.phone_port = PHONE_PORT
+
+        # 推流参数
         self.fps = 15.0
         self.max_w = 1280
         self.max_h = 720
-        self.monitor = 1
-        self.last_error = ""
-
-        # 框选区域 (x, y, w, h)；None = 整屏
+        self.monitor = 0
         self.region = None
-        # 叠层配置：默认全部关闭，只显示「框选画面 + 黑边」
         self.overlay = {"clock": False, "text": "", "heartbeat": False}
         self.region_locked = True
+        self.idle_timeout = 60
+        self.last_error = ""
 
-        # 500ms 刷新一次，够用且不占 CPU
         self._timer = QTimer(self)
         self._timer.setInterval(500)
         self._timer.timeout.connect(self.stateChanged.emit)
         self._timer.start()
 
-    # ---- 查询
+    # ---------------------------------------------------------------- 查询
     @property
     def running(self):
-        return self.server is not None and self.server.running
+        return self.pusher is not None and self.pusher.running
 
     def status(self):
-        if not self.running:
+        if self.pusher is None:
             return {
-                "running": False, "port": self.port, "size": [0, 0],
+                "running": False, "connected": False,
+                "target": "%s:%d" % (self.phone_host or "—", self.phone_port),
+                "port": self.phone_port, "size": [0, 0],
                 "frames": 0, "clients": 0, "uptime_sec": 0,
-                "last_frame_age_sec": None, "fps_target": self.fps,
-                "errors": [],
+                "idle_sec": 0.0, "idle_timeout": self.idle_timeout,
+                "auto_stopped": False, "last_frame_age_sec": None,
+                "errors": [], "region": None,
+                "overlay": dict(self.overlay),
             }
-        return self.server.status()
+        return self.pusher.status()
 
     def phone_hint(self):
-        return "http://{}:{}".format(local_ip(), self.port)
+        """给界面显示的「手机地址」。"""
+        return "%s:%d" % (self.phone_host or "<手机IP>", self.phone_port)
 
     def health(self):
-        """返回 (颜色语义, 一句话状态)。三个窗口都用这个判断显示。"""
+        """(颜色语义, 一句话状态)。两个窗口都用它决定显示。"""
         if not self.running:
+            if self.pusher is not None and getattr(self.pusher, "auto_stopped", False):
+                return "warn", "画面长时间无变化，已自动停止"
             return "idle", "未启动"
-        st = self.status()
-        if st.get("clients", 0) > 0:
-            return "ok", "手机已连接，正在推流"
-        age = st.get("last_frame_age_sec")
-        if age is not None and age > 3:
-            return "warn", "已启动，但画面已停更 {:.1f}s".format(age)
-        return "ok", "已启动，等待手机连接"
 
-    # ---- 控制
+        if self.pusher.connected:
+            return "ok", "已连接手机，正在推送"
+
+        err = self.pusher.last_error or "连接中"
+        return "warn", "等待手机：%s" % err
+
+    # ---------------------------------------------------------------- 配置
     def set_region(self, region):
-        """设置框选区域。运行中会立即生效，不用重启推流。"""
         self.region = region
-        if self.running:
-            self.server.source.set_region(region)
+        if self.source is not None:
+            self.source.set_region(region)
         self.stateChanged.emit()
 
     def set_overlay(self, **kw):
-        """改叠层配置。运行中立即生效，配置项本身也记住供下次启动使用。"""
         for k, v in kw.items():
             if k in self.overlay:
                 self.overlay[k] = v
-        if self.running:
-            ov = self.server.source.overlay
-            ov.clock = bool(self.overlay["clock"])
-            ov.text = self.overlay["text"] or ""
-            ov.heartbeat = bool(self.overlay["heartbeat"])
+        if self.source is not None:
+            self.source.overlay.clock = bool(self.overlay["clock"])
+            self.source.overlay.text = self.overlay["text"] or ""
+            self.source.overlay.heartbeat = bool(self.overlay["heartbeat"])
         self.stateChanged.emit()
 
-    def start(self, port=None, fps=None, max_w=None, max_h=None, monitor=None,
-              region="keep"):
+    # ---------------------------------------------------------------- 启停
+    def start(self, phone_host=None, port=None, fps=None,
+              max_w=None, max_h=None, monitor=None, region="keep",
+              idle_timeout=None):
         if self.running:
             return True
+
+        if phone_host is not None:
+            self.phone_host = str(phone_host).strip()
         if port is not None:
-            self.port = int(port)
+            self.phone_port = int(port)
         if fps is not None:
             self.fps = float(fps)
         if max_w is not None:
@@ -118,35 +135,49 @@ class Controller(QObject):
             self.max_h = int(max_h)
         if monitor is not None:
             self.monitor = int(monitor)
-
         if region != "keep":
             self.region = region
+        if idle_timeout is not None:
+            self.idle_timeout = int(idle_timeout)
 
-        srv = FrameServer(port=self.port, fps=self.fps,
-                          max_w=self.max_w, max_h=self.max_h,
-                          monitor=self.monitor, region=self.region)
-        # 把当前叠层配置带进去
-        srv.source.overlay.clock = bool(self.overlay["clock"])
-        srv.source.overlay.text = self.overlay["text"] or ""
-        srv.source.overlay.heartbeat = bool(self.overlay["heartbeat"])
-        try:
-            srv.start()
-        except OSError as exc:
-            # 端口被占是最常见的原因，明确报出来
-            self.last_error = str(exc)
-            self.server = None
+        if not self.phone_host:
+            self.last_error = "请先填手机的 IP 地址"
             self.stateChanged.emit()
             return False
 
-        self.server = srv
+        # 画面来源
+        src = ScreenSource(max_w=self.max_w, max_h=self.max_h,
+                           monitor=self.monitor, region=self.region)
+        src.overlay.clock = bool(self.overlay["clock"])
+        src.overlay.text = self.overlay["text"] or ""
+        src.overlay.heartbeat = bool(self.overlay["heartbeat"])
+        self.source = src
+
+        pusher = PhonePusher(host=self.phone_host, port=self.phone_port,
+                             source=src, fps=self.fps,
+                             idle_timeout=self.idle_timeout)
+        try:
+            pusher.start()
+        except Exception as exc:
+            self.last_error = str(exc)
+            self.pusher = None
+            self.stateChanged.emit()
+            return False
+
+        self.pusher = pusher
         self.last_error = ""
         self.stateChanged.emit()
         return True
 
     def stop(self):
-        if self.server is not None:
-            self.server.stop()
-            self.server = None
+        if self.pusher is not None:
+            self.pusher.stop()
+        if self.source is not None:
+            try:
+                self.source.close()
+            except Exception:
+                pass
+            self.source = None
         self.stateChanged.emit()
 
     def toggle(self, **kwargs):

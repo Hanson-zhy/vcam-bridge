@@ -36,18 +36,18 @@ SELF=$MODDIR/$(basename "$0")
 
 SO=/system/lib64/libvcam.so
 INJ=$MODDIR/bin/vcam_inject
-FEED=$MODDIR/bin/vcam_feed.js
+RECV=$MODDIR/bin/vcam_recv.js
 
 LOG=/data/adb/vcam_bridge.log
-FEED_LOG=/data/adb/vcam_feed.log
+RECV_LOG=/data/adb/vcam_recv.log
 PID_WATCHDOG=/data/adb/vcam_bridge.watchdog.pid
-PID_FEED=/data/adb/vcam_bridge.feed.pid
+PID_RECV=/data/adb/vcam_bridge.feed.pid
 
 LOG_MAX=262144          # 日志上限 256 KB
 LOG_KEEP=131072         # 截断后保留最近 128 KB
 CHECK_SECS=3            # 看门狗轮询间隔（秒）
-FEED_FPS=8
-FEED_PORT=8001
+RECV_FPS=8
+RECV_PORT=8400
 
 # ---------------------------------------------------------------- 日志
 
@@ -106,8 +106,8 @@ watchdog_live() {
 }
 
 feed_live() {
-    _f=$(read_pid "$PID_FEED") || return 1
-    pid_matches "$_f" "vcam_feed.js" || return 1
+    _f=$(read_pid "$PID_RECV") || return 1
+    pid_matches "$_f" "vcam_recv.js" || return 1
     printf '%s' "$_f"
 }
 
@@ -173,9 +173,9 @@ start_feed() {
 
     # pidfile 里的进程还活着、只是 cmdline 认不出：不要再起第二个。
     # 否则 cmdline 判据一旦不成立，每轮巡检都会多拉一个 node，越积越多。
-    _old=$(read_pid "$PID_FEED" 2>/dev/null)
+    _old=$(read_pid "$PID_RECV" 2>/dev/null)
     if [ -n "$_old" ] && pid_alive "$_old"; then
-        log "pidfile 里的拉流器 $_old 还活着但认不出是 vcam_feed.js，先不动它（要强重启：vcam_ctl.sh stop）"
+        log "pidfile 里的拉流器 $_old 还活着但认不出是 vcam_recv.js，先不动它（要强重启：vcam_ctl.sh stop）"
         return 0
     fi
 
@@ -190,40 +190,38 @@ start_feed() {
         log "找不到 node（/data/adb/ksu/bin/node 等），跳过拉流器"
         return 0
     fi
-    if [ ! -f "$FEED" ]; then
-        log "缺少 $FEED，跳过拉流器"
+    if [ ! -f "$RECV" ]; then
+        log "缺少 $RECV，跳过拉流器"
         return 0
     fi
 
-    rm -f "$PID_FEED"
+    rm -f "$PID_RECV"
 
     # pid 由子进程自己写：setsid 在个别实现里会 fork，$! 就成了中间进程；
     # `sh -c 'echo $$ ...; exec node ...'` 里 $$ 就是 exec 之后 node 的 pid。
     # 路径全部走环境变量传，避免在 -c 字符串里拼引号。
-    _cmd='echo $$ > "$VCAM_PIDFILE"; exec "$VCAM_NODE" "$VCAM_FEED_JS" --pc "$VCAM_PC" --fps "$VCAM_FPS"'
+    _cmd='echo $$ > "$VCAM_PIDFILE"; exec "$VCAM_NODE" "$VCAM_RECV_JS" --fps "$VCAM_FPS"'
 
     if command -v setsid >/dev/null 2>&1; then
-        VCAM_NODE=$_node VCAM_FEED_JS=$FEED VCAM_PC=$_pc \
-        VCAM_FPS=$FEED_FPS VCAM_PIDFILE=$PID_FEED \
-            setsid sh -c "$_cmd" < /dev/null >> "$FEED_LOG" 2>&1 &
+        VCAM_NODE=$_node VCAM_RECV_JS=$RECV         VCAM_FPS=$RECV_FPS VCAM_PIDFILE=$PID_RECV \
+            setsid sh -c "$_cmd" < /dev/null >> "$RECV_LOG" 2>&1 &
     else
-        VCAM_NODE=$_node VCAM_FEED_JS=$FEED VCAM_PC=$_pc \
-        VCAM_FPS=$FEED_FPS VCAM_PIDFILE=$PID_FEED \
-            nohup sh -c "$_cmd" < /dev/null >> "$FEED_LOG" 2>&1 &
+        VCAM_NODE=$_node VCAM_RECV_JS=$RECV         VCAM_FPS=$RECV_FPS VCAM_PIDFILE=$PID_RECV \
+            nohup sh -c "$_cmd" < /dev/null >> "$RECV_LOG" 2>&1 &
     fi
 
     _i=0
     while [ "$_i" -lt 30 ]; do
-        [ -s "$PID_FEED" ] && break
+        [ -s "$PID_RECV" ] && break
         sleep 0.2
         _i=$((_i + 1))
     done
 
-    _fp=$(read_pid "$PID_FEED" 2>/dev/null)
+    _fp=$(read_pid "$PID_RECV" 2>/dev/null)
     if [ -n "$_fp" ] && pid_alive "$_fp"; then
-        log "拉流器已启动 pid=$_fp（PC=$_pc，日志 $FEED_LOG）"
+        log "拉流器已启动 pid=$_fp（PC=$_pc，日志 $RECV_LOG）"
     else
-        log "拉流器启动后没看到存活进程，请看 $FEED_LOG"
+        log "拉流器启动后没看到存活进程，请看 $RECV_LOG"
     fi
 }
 
