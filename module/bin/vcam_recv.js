@@ -70,12 +70,32 @@ function parseFrom(buf) {
   }
 }
 
+/*
+ * 【安全说明】
+ *
+ * 当前监听 0.0.0.0:8400，即 IPv4 全接口。IPv4 地址都是内网
+ * （热点 10.178.x / Tailscale 100.x / 蜂窝 CGNAT 10.86.x），公网碰不到。
+ *
+ * 刻意不绑 IPv6：Node 的 server.listen(PORT) 不写地址时会同时绑 ::，
+ * 那会让手机那三个公网 IPv6 地址（2409:... / 240e:...）立刻可被
+ * 全球扫描。**切勿把 listen 改成省略地址的形式。**
+ *
+ * 暂未做认证：当前是内网自用 + 短期演示，威胁面只有「同一热点内的人」。
+ * 将来拓展到远程/公网时必须加认证，位置就是下面的『认证钩子』。
+ * 具体后果不是设备被控，而是「画面投毒」——别人往相机里推一张
+ * 自己的收款码，用户扫码就扫到攻击者的码。
+ */
+
 const server = net.createServer((sock) => {
   const peer = `${sock.remoteAddress}:${sock.remotePort}`;
   log(`电脑已连接 ${peer}`);
   let buf = Buffer.alloc(0);
 
   sock.on('data', (chunk) => {
+    // ---------------- 认证钩子（将来加密码放这里） ----------------
+    // 第一帧前先校验一个 token，不匹配就 sock.destroy() 并记日志。
+    // 推荐放在帧头里（第 16 字节之后加 8 字节），这样不用新协议。
+    // --------------------------------------------------------------
     buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
     try {
       buf = parseFrom(buf);
