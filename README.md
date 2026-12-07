@@ -8,7 +8,7 @@
 |---|---|
 | 设备 | 一加 Ace 5 竞速版 / PLF110，Android 17（SDK 37），MT6989，KernelSU |
 | 状态 | ✅ **已验证：微信扫一扫可扫出注入的电脑画面** |
-| 规模 | 682 行 C++ / 95 KB 动态库 / 3 个内联钩子 |
+| 规模 | 885 行 C++ / 约 144 KB 动态库 / **4 个内联钩子**（回调层为主 + 流层兜底） |
 
 详细调研与完整研究过程见 **[技术调研报告.md](技术调研报告.md)**。
 
@@ -20,7 +20,7 @@
 PC 侧                                   手机侧
 ┌────────────────────┐          ┌─────────────────────────────────┐
 │ test_frames.py     │          │ vcam_recv.js（独立 Node 进程）   │
-│ 生成 I420 帧        │  HTTP    │   拉流 → 原子写入                 │
+│ 生成 I420 帧        │ 裸 TCP   │   收帧 → 原子写入                 │
 │ 裸 TCP 推流        │ ───────► │   /data/misc/cameraserver/       │
 │ （电脑主动连手机）  │          │     vcam_frame.i420              │
 └────────────────────┘          │          ↓ mmap                  │
@@ -150,7 +150,7 @@ adb shell su -c 'setprop persist.vcam.enable 0'   # 临时关闭画面替换
 ```
 vcam/
 ├── native/
-│   ├── vcam.cpp                注入库（682 行，唯一保留的可用路径）
+│   ├── vcam.cpp                注入库（885 行，回调层为主 + 流层兜底）
 │   └── CMakeLists.txt
 ├── inject/
 │   └── vcam_inject.c           ptrace 注入器
@@ -193,7 +193,7 @@ cd native && cmake -B build -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake
 
 | 标签 | 说明 |
 |---|---|
-| `clean-verified-2026-12-06` | 当前版（682 行，已验证微信扫码） |
+| `clean-verified-2026-12-06` | 682 行的流层版本（历史，微信扫码已验证） |
 | `wechat-scan-works-2026-12-06` | 含全部实验代码的研究版（1665 行） |
 
 回退：
@@ -209,10 +209,10 @@ git checkout backup/research-version
 
 | 限制 | 说明 |
 |---|---|
-| 预览无法替换 | `0x1000` 硬件级封闭，屏幕上仍是真实画面 |
+| 上屏流无法替换 | `0x1000` 硬件级封闭；屏幕上显示什么取决于 App 的流组合（详见调研报告 §3.1） |
 | 帧率受网络影响 | Tailscale DERP 中继约 600 KB/s；局域网直连无此问题 |
 | 前置摄像头方向 | 前置通常需 270° 旋转 + 镜像，当前未处理 |
-| 依赖 SELinux Permissive | 正式部署需通过模块 `sepolicy.rule` 放行（重启生效） |
+| SELinux 需按规则放行 | 六条规则见调研报告 §6.4；Enforcing 下可用（`ksud sepolicy apply` 热加载验证） |
 | cameraserver 重启后需重新注入 | 由看门狗兜底 |
 
 ---
