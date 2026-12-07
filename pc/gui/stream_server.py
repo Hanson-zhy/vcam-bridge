@@ -167,10 +167,16 @@ class ScreenSource(object):
         font = self._font
         margin = max(8, cw // 100)
 
+        # 白字在白色网页背景上会看不见，所以统一加黑色描边。
+        # 描边让文字在亮底、暗底、花底上都可读，不需要再猜背景色。
+        stroke_w = max(2, cw // 500)
+        stroke_c = (0, 0, 0)
+
         if ov.clock:
             stamp = time.strftime("%H:%M:%S")
             draw.text((cw - margin, margin), stamp, fill=(255, 255, 255),
-                      font=font, anchor="ra")
+                      font=font, anchor="ra",
+                      stroke_width=stroke_w, stroke_fill=stroke_c)
 
         if ov.text:
             pos = ov.text_pos
@@ -179,7 +185,8 @@ class ScreenSource(object):
                 "bl": (margin, ch - margin), "br": (cw - margin, ch - margin),
             }[pos]
             anchor = {"tl": "la", "tr": "ra", "bl": "ld", "br": "rd"}[pos]
-            draw.text(xy, ov.text, fill=(255, 255, 255), font=font, anchor=anchor)
+            draw.text(xy, ov.text, fill=(255, 255, 255), font=font, anchor=anchor,
+                      stroke_width=stroke_w, stroke_fill=stroke_c)
 
         if ov.heartbeat:
             # 一条来回扫动的短线，肉眼可判断链路是否还在更新
