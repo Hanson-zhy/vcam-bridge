@@ -55,6 +55,9 @@ class PhonePusher(object):
         self.auto_stopped = False
         self._last_sig = None
         self._last_change_ts = 0.0
+        self._slow_warned = False
+        self._send_timeout = 3.0
+        self.last_send_sec = 0.0
 
     # ---------------------------------------------------------------- 生命周期
     def start(self):
@@ -97,6 +100,8 @@ class PhonePusher(object):
             "port": self.port,
             "size": [getattr(src, "out_w", 0), getattr(src, "out_h", 0)],
             "fps_target": self.fps,
+            "send_sec": round(getattr(self, "last_send_sec", 0.0), 2),
+            "send_timeout": round(getattr(self, "_send_timeout", 0.0), 1),
             "frames": self.frames_sent,
             "bytes": self.bytes_sent,
             "clients": 1 if self.connected else 0,
@@ -141,8 +146,12 @@ class PhonePusher(object):
             self.connected = True
             step = 0
             self.errors.append("已连接 %s:%d" % (self.host, self.port))
-            # 连接建立后改成短超时，避免发送卡死拖住停止逻辑
-            sock.settimeout(3.0)
+            # 发送超时按帧大小自适应：一帧 1.35 MB(720p) 在 Tailscale
+            # DERP 中继上要 1.5 秒以上，固定 3 秒超时会频繁误杀。
+            # 这里按「保守 150 KB/s」估：1.35 MB → 9 秒，再乘 3 倍余量。
+            frame_bytes = max(1, self.source.out_w * self.source.out_h * 3 // 2)
+            sock.settimeout(max(10.0, frame_bytes / (150 * 1024) * 3))
+            self._send_timeout = sock.gettimeout()
 
             try:
                 self._push_loop(sock)
@@ -170,9 +179,19 @@ class PhonePusher(object):
                 time.sleep(interval)
                 continue
 
+            t_send = time.time()
             sock.sendall(payload)
             self.frames_sent += 1
             self.bytes_sent += len(payload)
+            # 记录发送耗时，用来算实际可达帧率
+            self.last_send_sec = time.time() - t_send
+            if self.last_send_sec > 1.0 and not self._slow_warned:
+                self._slow_warned = True
+                need = int(len(payload) / max(0.001, self.last_send_sec) / 1024)
+                self.errors.append(
+                    "网络较慢（单帧 %.1f 秒，约 %d KB/s）。"
+                    "建议把输出尺寸降到 640 × 480 或 960 × 540"
+                    % (self.last_send_sec, need))
 
             self._check_idle()
             if self.auto_stopped:
