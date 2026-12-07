@@ -127,11 +127,11 @@ adb shell su -c 'setprop persist.vcam.stale 3'
 ## 手机端要做什么
 
 1. 部署 `libvcam.so` 并注入 cameraserver（见项目根目录 README）
-2. 启动拉流器，指向这台电脑：
+2. 启动收帧服务（监听固定端口 8400）：
    ```bash
-   adb shell su -c 'setprop persist.vcam.pc <本机IP>:8040'
-   adb shell su -c '/data/local/tmp/startfeed2.sh'
+   adb shell su -c '/data/adb/modules/vcam_bridge/bin/vcam_ctl.sh start'
    ```
+   **不需要在手机上配置电脑地址**——方向是电脑主动连手机。
 3. 界面上会显示要填的地址，照抄即可
 
 之后：**打开推流 → 手机相机显示电脑画面；停止推流 → 3 秒后恢复真实画面。**
@@ -143,8 +143,11 @@ adb shell su -c 'setprop persist.vcam.stale 3'
 和 `pc/test_frames.py` 完全一致：
 
 ```
-GET /frame.yuv    单帧：16 字节头 + I420
-GET /stream.yuv   单连接持续流
+方向：电脑（客户端） → 手机（服务端，固定端口 8400）
+传输：裸 TCP 字节流，**不是 HTTP**——连上就持续写「16 字节头 + I420」
+
+（`/frame.yuv`、`/stream.yuv` 是旧版「手机来拉」的 HTTP 端点，
+仍保留在 stream_server.py 里作为备选模式，当前不走。）
 GET /status       JSON 状态
 ```
 

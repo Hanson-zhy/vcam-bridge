@@ -19,10 +19,10 @@
 ```
 PC 侧                                   手机侧
 ┌────────────────────┐          ┌─────────────────────────────────┐
-│ test_frames.py     │          │ vcam_feed.js（独立 Node 进程）   │
+│ test_frames.py     │          │ vcam_recv.js（独立 Node 进程）   │
 │ 生成 I420 帧        │  HTTP    │   拉流 → 原子写入                 │
-│ /frame.yuv         │ ───────► │   /data/misc/cameraserver/       │
-│ /stream.yuv（单连接）│          │     vcam_frame.i420              │
+│ 裸 TCP 推流        │ ───────► │   /data/misc/cameraserver/       │
+│ （电脑主动连手机）  │          │     vcam_frame.i420              │
 └────────────────────┘          │          ↓ mmap                  │
                                 │ libvcam.so（注入 cameraserver）   │
                                 │   三个流输出钩子 → paint()        │
@@ -103,10 +103,11 @@ adb -s $D shell su -c "/data/adb/modules/vcam_bridge/bin/vcam_inject $P /system/
 cameraserver 重启后注入会失效，生产中依赖看门狗（模块 `service.sh` 或
 `module/bin/watchdog.sh`，用 `setsid` 启动才能脱离 adb shell 存活）。
 
-### 4. 手机侧起拉流器
+### 4. 手机侧起收帧服务
 
 ```bash
-adb -s $D shell su -c 'setprop persist.vcam.pc <PC_IP>:8040'
+# 不需要在手机上配置电脑地址：电脑会主动连手机的 8400 端口
+adb -s $D shell su -c '/data/adb/modules/vcam_bridge/bin/vcam_ctl.sh start'
 adb -s $D shell su -c '/data/local/tmp/startfeed2.sh'
 ```
 
@@ -136,7 +137,7 @@ adb -s $D logcat -s VCamNative:V
 |---|---|---|
 | `persist.vcam.enable` | 1 | 总开关，0 时只挂钩不修改 |
 | `persist.vcam.verbose` | 0 | 详细日志 |
-| `persist.vcam.pc` | — | 拉流器的 PC 地址 |
+| ~~`persist.vcam.pc`~~ | — | **已不需要**（方向反转） |
 
 ```bash
 adb shell su -c 'setprop persist.vcam.enable 0'   # 临时关闭画面替换
@@ -154,7 +155,7 @@ vcam/
 ├── inject/
 │   └── vcam_inject.c           ptrace 注入器
 ├── module/                     KernelSU 模块
-│   ├── bin/vcam_feed.js        手机侧拉流器（单连接流）
+│   ├── bin/vcam_recv.js        手机侧收帧服务（监听 8400）
 │   ├── bin/watchdog.sh         cameraserver 重启后自动重新注入
 │   └── service.sh
 ├── pc/
