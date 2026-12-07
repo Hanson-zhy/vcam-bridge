@@ -1,8 +1,10 @@
 name: Build Windows EXE
 
-# 在 Windows runner 上打包控制台 EXE。
+# 在 Windows runner 上打包控制台 EXE，x64 与 x86 各一份。
+#
 # 为什么不在 Linux 上打：PyInstaller 不能跨平台交叉编译。
 # 为什么用 Python 3.8：Windows 7 最高只支持到 3.8。
+# 为什么要两份：机房可能是 32 位 Win7，x64 的 EXE 在 32 位系统上跑不起来。
 
 on:
   push:
@@ -14,13 +16,29 @@ on:
 jobs:
   exe:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            pyarch: x64
+          - arch: x86
+            pyarch: x86
+    name: EXE (${{ matrix.arch }})
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Python 3.8
+      - name: Setup Python 3.8 (${{ matrix.pyarch }})
         uses: actions/setup-python@v5
         with:
           python-version: '3.8'
+          architecture: ${{ matrix.pyarch }}
+
+      - name: Show interpreter
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python -c "import platform,sys; print(sys.version); print(platform.architecture()[0])"
 
       - name: Install deps
         working-directory: pc/gui
@@ -34,20 +52,27 @@ jobs:
         working-directory: pc/gui
         env:
           PYTHONIOENCODING: utf-8
-        run: python build_exe.py
+        run: python build_exe.py --name VCamConsole-${{ matrix.arch }}
 
       - name: Verify artifact
         working-directory: pc/gui
         shell: pwsh
         run: |
-          $exe = "dist/VCamConsole.exe"
-          if (-not (Test-Path $exe)) { throw "EXE 没生成" }
+          $exe = "dist/VCamConsole-${{ matrix.arch }}.exe"
+          if (-not (Test-Path $exe)) { throw "EXE not generated: $exe" }
           $size = (Get-Item $exe).Length / 1MB
-          Write-Host ("EXE 大小: {0:N1} MB" -f $size)
+          Write-Host ("size: {0:N1} MB" -f $size)
+          # 校验位数的关键：PE 头里 machine 字段 0x8664=x64, 0x14c=x86
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $peOff = [BitConverter]::ToInt32($bytes, 0x3c)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+          Write-Host ("machine: 0x{0:X}" -f $machine)
+          $want = @{ 'x86_64' = 0x8664; 'x86' = 0x14c }['${{ matrix.arch }}']
+          if ($machine -ne $want) { throw "架构不符：期望 0x$($want.ToString('X'))，实际 0x$($machine.ToString('X'))" }
 
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
-          name: vcam-console-exe
-          path: pc/gui/dist/VCamConsole.exe
+          name: vcam-console-${{ matrix.arch }}
+          path: pc/gui/dist/VCamConsole-${{ matrix.arch }}.exe
           if-no-files-found: error
