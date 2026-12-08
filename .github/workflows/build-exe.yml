@@ -115,13 +115,20 @@ jobs:
             pc/gui/dist/VCamConsole-${{ matrix.arch }}-onedir.zip
           if-no-files-found: error
 
-      # 追加到同一个 Release（与手机端模块构建共用 commit tag）
+      # 版本号算法与 build.yml 一致（提交数），保证追加到同一个 Release
+      - name: Compute version
+        id: ver
+        shell: pwsh
+        run: |
+          $n = git rev-list --count HEAD
+          "tag=0.0.$n" >> $env:GITHUB_OUTPUT
+
       - name: Publish to Release (prerelease)
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.sha }}
-          name: 测试版 ${{ github.sha }}
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }} · 开发版
           prerelease: true
           generate_release_notes: false
           files: |
