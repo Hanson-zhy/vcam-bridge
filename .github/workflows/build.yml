@@ -6,7 +6,22 @@ permissions:
 on:
   push:
     branches: [ main, master ]
+    # 只在「程序本身」变化时构建。改文档、改课件、改截图不该产出 Release。
+    paths:
+      - 'native/**'
+      - 'module/**'
+      - 'android/**'
+      - 'tools/**'
+      - 'VERSION'
+      - '.github/workflows/build.yml'
   pull_request:
+    paths:
+      - 'native/**'
+      - 'module/**'
+      - 'android/**'
+      - 'tools/**'
+      - 'VERSION'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 jobs:

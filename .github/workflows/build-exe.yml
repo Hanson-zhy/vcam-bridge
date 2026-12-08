@@ -12,7 +12,13 @@ permissions:
 on:
   push:
     paths:
-      - 'pc/gui/**'
+      - 'pc/**'
+      - 'VERSION'
+      - '.github/workflows/build-exe.yml'
+  pull_request:
+    paths:
+      - 'pc/**'
+      - 'VERSION'
       - '.github/workflows/build-exe.yml'
   workflow_dispatch:
 
