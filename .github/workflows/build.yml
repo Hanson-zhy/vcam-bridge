@@ -156,18 +156,21 @@ jobs:
 
       # 发布到 Release（测试版）。
       # 同一 commit 的多个工作流共用同一个 tag，后到的会把产物追加到同一个 Release。
-      # 版本号用「提交数」推算，两个工作流在同一 commit 上会算出同一个号，
-      # 因此模块和 EXE 会追加到同一个 Release（而不是各建一个）。
-      - name: Compute version
+      # 版本号由仓库根目录的 VERSION 文件决定，遵循 主.次.补丁：
+      #   0.x.y = 测试版（主版本为 0 表示尚未稳定）
+      #   1.x.y = 正式版
+      # 两个工作流读同一个文件，所以模块和 EXE 会进同一个 Release。
+      - name: Read version
         id: ver
-        run: echo "tag=0.0.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+        run: echo "tag=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
 
       - name: Publish to Release (prerelease)
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: ${{ steps.ver.outputs.tag }} · 开发版
+          name: ${{ steps.ver.outputs.tag }}${{
+            startsWith(steps.ver.outputs.tag, '0.') && ' · 测试版' || '' }}
           prerelease: true
           generate_release_notes: false
           body: |

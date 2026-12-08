@@ -115,20 +115,21 @@ jobs:
             pc/gui/dist/VCamConsole-${{ matrix.arch }}-onedir.zip
           if-no-files-found: error
 
-      # 版本号算法与 build.yml 一致（提交数），保证追加到同一个 Release
-      - name: Compute version
+      # 版本号同样取自 VERSION，保证与模块构建进同一个 Release
+      - name: Read version
         id: ver
         shell: pwsh
         run: |
-          $n = git rev-list --count HEAD
-          "tag=0.0.$n" >> $env:GITHUB_OUTPUT
+          $v = (Get-Content VERSION -Raw).Trim()
+          "tag=$v" >> $env:GITHUB_OUTPUT
 
       - name: Publish to Release (prerelease)
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: ${{ steps.ver.outputs.tag }} · 开发版
+          name: ${{ steps.ver.outputs.tag }}${{
+            startsWith(steps.ver.outputs.tag, '0.') && ' · 测试版' || '' }}
           prerelease: true
           generate_release_notes: false
           files: |
