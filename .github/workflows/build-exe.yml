@@ -72,6 +72,24 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: python build_exe.py --name VCamConsole-${{ matrix.arch }}
 
+      # 再打一份 onedir（文件夹形式）。
+      # onefile 每次启动都要把整包解压到临时目录，启动明显慢；
+      # onedir 直接跑目录里的 exe，启动快 3-5 倍。打成 zip 分发。
+      - name: Build EXE (onedir, faster startup)
+        working-directory: pc/gui
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python build_exe.py --onedir --name VCamConsole-${{ matrix.arch }}
+
+      - name: Zip onedir
+        working-directory: pc/gui
+        shell: pwsh
+        run: |
+          $dir = "dist/VCamConsole-${{ matrix.arch }}"
+          if (-not (Test-Path $dir)) { throw "onedir not generated: $dir" }
+          Compress-Archive -Path "$dir/*" -DestinationPath "dist/VCamConsole-${{ matrix.arch }}-onedir.zip" -Force
+          Write-Host ("zip: {0:N1} MB" -f ((Get-Item "dist/VCamConsole-${{ matrix.arch }}-onedir.zip").Length / 1MB))
+
       - name: Verify artifact
         working-directory: pc/gui
         shell: pwsh
@@ -92,7 +110,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vcam-console-${{ matrix.arch }}
-          path: pc/gui/dist/VCamConsole-${{ matrix.arch }}.exe
+          path: |
+            pc/gui/dist/VCamConsole-${{ matrix.arch }}.exe
+            pc/gui/dist/VCamConsole-${{ matrix.arch }}-onedir.zip
           if-no-files-found: error
 
       # 追加到同一个 Release（与手机端模块构建共用 commit tag）
@@ -104,4 +124,6 @@ jobs:
           name: 测试版 ${{ github.sha }}
           prerelease: true
           generate_release_notes: false
-          files: pc/gui/dist/VCamConsole-${{ matrix.arch }}.exe
+          files: |
+            pc/gui/dist/VCamConsole-${{ matrix.arch }}.exe
+            pc/gui/dist/VCamConsole-${{ matrix.arch }}-onedir.zip
