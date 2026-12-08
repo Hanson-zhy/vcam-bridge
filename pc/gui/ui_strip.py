@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from wincap import exclude_from_capture
 from qtcompat import (
     QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QFrame, QTimer,
     QPainter, QColor, QPixmap, QPoint, Signal, QFont,
@@ -23,6 +24,10 @@ class StatusIcon(QWidget):
 
     hoverEnter = Signal()
     hoverLeave = Signal()
+
+    def showEvent(self, ev):
+        QWidget.showEvent(self, ev)
+        exclude_from_capture(self)
 
     def __init__(self, parent=None):
         QWidget.__init__(self, parent)

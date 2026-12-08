@@ -182,6 +182,15 @@ class PhonePusher(object):
         last_sig = None
         last_sent_at = 0.0
 
+        # 预热：mss 第一次抓屏要初始化 GDI、PIL 首次转换也要建表。
+        # 不预热的话「点了启动之后要好一会儿才出第一帧」，原因就在这里。
+        try:
+            _warm = self.source.capture()[0]
+            self.source.encode(_warm)
+            self.warmup_done = True
+        except Exception:
+            self.warmup_done = False
+
         while self.running and not self._stop.is_set():
             # 先只抓屏 + 算签名（很便宜），确认变了才做整帧转换（约 40ms）
             rgb, sig = self.source.capture()

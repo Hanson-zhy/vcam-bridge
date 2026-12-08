@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 from qtcompat import (
+    QApplication,
     QWidget, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout,
     QCheckBox, QSpinBox, QComboBox, QLineEdit, QFrame, QTimer, Signal,
     FLAG_STAY_ON_TOP, CURSOR_POINTING, ALIGN_LEFT,
 )
+from wincap import exclude_from_capture
 import theme
 import netutil
 from ui_frame import RegionFrame
@@ -41,6 +43,11 @@ class StateDot(QLabel):
 
 class PanelWindow(QWidget):
     switchToStrip = Signal()
+
+    def showEvent(self, ev):
+        QWidget.showEvent(self, ev)
+        # 主窗口自己也不能出现在推给手机的画面里
+        exclude_from_capture(self)
 
     def __init__(self, ctrl, parent=None):
         QWidget.__init__(self, parent)
@@ -292,6 +299,18 @@ class PanelWindow(QWidget):
 
     def _on_frame_geometry(self, rect):
         x, y, w, h = rect
+        # mss 抓的是物理像素，而 Qt 在高缩放下给的是逻辑坐标。
+        # 不换算的话，150% 缩放下 1 个逻辑像素 = 1.5 个物理像素，
+        # 取景区和实际截到的区域就会错位（框大了截得少、框小了截得多）。
+        ratio = 1.0
+        try:
+            scr = self.screen() or QApplication.primaryScreen()
+            ratio = float(scr.devicePixelRatio() or 1.0)
+        except Exception:
+            pass
+        if ratio != 1.0:
+            x, y = int(round(x * ratio)), int(round(y * ratio))
+            w, h = int(round(w * ratio)), int(round(h * ratio))
         self.ctrl.set_region((x, y, w, h))
         self.region_label.setText("取景区 %d, %d  ·  %d × %d" % (x, y, w, h))
 

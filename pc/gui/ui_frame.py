@@ -14,6 +14,9 @@
 
 from __future__ import annotations
 
+import time
+
+from wincap import exclude_from_capture
 from qtcompat import (
     QWidget, QPainter, QColor, QPoint, QRect, QRegion, QFont, Signal,
     FLAG_FRAMELESS, FLAG_STAY_ON_TOP, FLAG_TOOL, LEFT_BUTTON,
@@ -45,6 +48,7 @@ class RegionFrame(QWidget):
         self._drag_mode = None       # "move" / "resize"
         self._press_pos = None
         self._start_geo = None
+        self._last_emit = 0.0        # 拖动时上报节流用
 
         self.setGeometry(120, 120, DEFAULT_W, DEFAULT_H)
         self._apply_mask()
@@ -64,6 +68,11 @@ class RegionFrame(QWidget):
         self.setGeometry(g.x(), g.y(), max(MIN_W, int(w)), max(MIN_H, int(h)))
         self._apply_mask()
         self.geometryChanged.emit(self.region())
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        # 自己的框不能出现在推给手机的画面里
+        exclude_from_capture(self)
 
     # ---- 命中区域：只让框体外圈可点，内部穿透
     def _apply_mask(self):
@@ -152,6 +161,13 @@ class RegionFrame(QWidget):
             nh = max(MIN_H, g.height() + delta.y())
             self.setGeometry(g.x(), g.y(), nw, nh)
             self._apply_mask()
+
+        # 拖动过程中也要让截屏区域跟着走，否则松手前推的还是旧区域。
+        # 限频 100ms，避免每个鼠标事件都触发一次重新抓屏。
+        now = time.time()
+        if now - self._last_emit > 0.1:
+            self._last_emit = now
+            self.geometryChanged.emit(self.region())
         ev.accept()
 
     def mouseReleaseEvent(self, ev):

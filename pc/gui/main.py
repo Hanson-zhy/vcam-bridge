@@ -31,6 +31,15 @@ class App(object):
     """管理两套窗口的显示与切换。"""
 
     def __init__(self, argv):
+        # 必须在 QApplication 之前设置：让 Qt 按逻辑坐标布局，
+        # 屏幕缩放（125%/150%）下界面不会变小，同时我们自己负责把
+        # 取景区坐标乘回物理像素再交给 mss —— 否则截到的区域会错位。
+        try:
+            from qtcompat import Qt
+            QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+            QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+        except Exception:
+            pass
         self.app = QApplication(argv)
         self.app.setApplicationName("VCam 控制台")
         self.app.setStyleSheet(theme.PANEL_QSS)
