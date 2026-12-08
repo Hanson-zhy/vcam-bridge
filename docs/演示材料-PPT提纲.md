@@ -324,17 +324,19 @@
 
 ## 附录 A · 部署与排错（被问到再展开）
 
-**手机端四步**
+**手机端三步**（安全策略不用手动管）
 
 ```bash
 # 1. 装模块（KernelSU 从本地安装 vcam-module.zip）后重启
+#    sepolicy.rule 由 KernelSU 开机自动加载，无需任何手动命令
 # 2. 确认模块生效
 adb shell su -c 'ls -l /system/lib64/libvcam.so'
-# 3. 加载安全策略
-adb shell su -c 'ksud sepolicy apply /data/adb/modules/vcam_bridge/sepolicy.rule'
-# 4. 确认注入
+# 3. 确认注入
 adb shell su -c 'grep -c libvcam /proc/$(pidof cameraserver)/maps'   # ≈6
 ```
+
+> 被问到「SELinux 要手动配吗」：不用。`sepolicy.rule` 是约定文件名，
+> 开机自动加载；`ksud sepolicy apply` 只在「改完规则想立刻生效」时用。
 
 **电脑端三步**：下载 EXE → 填手机 IP（端口固定 8400）→ 显示取景框框住区域 → 启动推流
 
