@@ -98,6 +98,17 @@ jobs:
 
       # 第三份：安装版。用 onedir 的文件夹做安装源，装完启动就是快的。
       # NSIS 在 windows-latest 镜像里自带。
+      # windows-latest 镜像里已经不带 NSIS 了（实测 makensis 找不到），
+      # 用 choco 装一次。runner 是管理员，不需要额外提权。
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis --no-progress -y | Out-Null
+          $maker = "$env:ProgramFiles (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $maker)) { $maker = "C:\Program Files (x86)\NSIS\makensis.exe" }
+          if (-not (Test-Path $maker)) { throw "NSIS 安装后仍找不到 makensis" }
+          Write-Host "makensis: $maker"
+
       - name: Build installer (NSIS)
         working-directory: pc/gui
         shell: pwsh
