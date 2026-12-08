@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import socket
 import struct
+import zlib
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -206,11 +207,24 @@ class ScreenSource(object):
         return np.asarray(img)
 
     # ---- 对外
-    def grab_i420(self):
-        """抓一帧，返回完整负载（16 字节头 + I420）或 None。"""
+    def capture(self):
+        """抓一帧原始取景区，并返回一个快速签名 (rgb, signature)。
+
+        签名用来判断「画面到底有没有变」：隔 8 行 8 列取样后算 crc32，
+        1280×720 上耗时不到 1 毫秒，比整帧转换（约 40 毫秒）便宜两个数量级。
+
+        注意签名取自**叠加信息之前**的原始画面 —— 时钟、心跳条这类每帧都在变
+        的东西不该把「静止画面」误判成「有变化」，否则优化就失效了。
+        """
         self._ensure()
         with self._lock:
             rgb = self._grab_raw()
+            sig = zlib.crc32(np.ascontiguousarray(rgb[::8, ::8]).tobytes())
+            return rgb, sig
+
+    def encode(self, rgb):
+        """把 capture() 拿到的原始帧转成完整负载（16 字节头 + I420）。"""
+        with self._lock:
             canvas_w = max(2, self.max_w) & ~1
             canvas_h = max(2, self.max_h) & ~1
 
@@ -236,6 +250,11 @@ class ScreenSource(object):
             self.frame_count += 1
             self.last_frame_ts = time.time()
             return payload
+
+    def grab_i420(self):
+        """抓一帧并直接编码（保留原接口，内部走 capture + encode）。"""
+        rgb, _sig = self.capture()
+        return self.encode(rgb)
 
     def close(self):
         with self._lock:

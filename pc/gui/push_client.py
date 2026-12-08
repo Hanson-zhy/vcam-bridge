@@ -58,6 +58,8 @@ class PhonePusher(object):
         self._slow_warned = False
         self._send_timeout = 3.0
         self.last_send_sec = 0.0
+        self.frames_skipped = 0      # 内容没变而跳过的帧数
+        self.last_change_ts = 0.0
 
     # ---------------------------------------------------------------- 生命周期
     def start(self):
@@ -101,6 +103,7 @@ class PhonePusher(object):
             "size": [getattr(src, "out_w", 0), getattr(src, "out_h", 0)],
             "fps_target": self.fps,
             "send_sec": round(getattr(self, "last_send_sec", 0.0), 2),
+            "frames_skipped": getattr(self, "frames_skipped", 0),
             "send_timeout": round(getattr(self, "_send_timeout", 0.0), 1),
             "frames": self.frames_sent,
             "bytes": self.bytes_sent,
@@ -169,12 +172,35 @@ class PhonePusher(object):
                     pass
                 self._stop.wait(1.0)
 
+    # 画面没变时最多隔这么久也要发一帧。
+    # 手机端判定共享帧陈旧的阈值是 5 秒（persist.vcam.stale），取 3 秒留余量。
+    KEEPALIVE_SEC = 3.0
+
     def _push_loop(self, sock):
         interval = 1.0 / max(1.0, self.fps)
         next_at = time.time()
+        last_sig = None
+        last_sent_at = 0.0
 
         while self.running and not self._stop.is_set():
-            payload = self.source.grab_i420()
+            # 先只抓屏 + 算签名（很便宜），确认变了才做整帧转换（约 40ms）
+            rgb, sig = self.source.capture()
+
+            now = time.time()
+            if sig == last_sig and (now - last_sent_at) < self.KEEPALIVE_SEC:
+                # 画面没变、离上一帧还不到保活时间 —— 这一帧完全不用发。
+                # 静止画面（比如对着一个二维码）带宽占用会降到接近 0。
+                self.frames_skipped += 1
+                self._check_idle(sig)
+                if self.auto_stopped:
+                    return
+                self._stop.wait(min(0.2, interval))
+                continue
+
+            if sig != last_sig:
+                self.last_change_ts = now
+
+            payload = self.source.encode(rgb)
             if payload is None:
                 time.sleep(interval)
                 continue
@@ -183,6 +209,8 @@ class PhonePusher(object):
             sock.sendall(payload)
             self.frames_sent += 1
             self.bytes_sent += len(payload)
+            last_sig = sig
+            last_sent_at = time.time()
             # 记录发送耗时，用来算实际可达帧率
             self.last_send_sec = time.time() - t_send
             if self.last_send_sec > 1.0 and not self._slow_warned:
@@ -193,7 +221,7 @@ class PhonePusher(object):
                     "建议把输出尺寸降到 640 × 480 或 960 × 540"
                     % (self.last_send_sec, need))
 
-            self._check_idle()
+            self._check_idle(sig)
             if self.auto_stopped:
                 return
 
@@ -204,16 +232,22 @@ class PhonePusher(object):
             else:
                 next_at = time.time()
 
-    def _check_idle(self):
-        """画面长时间无变化就自动停，避免一直占着手机相机。"""
+    def _check_idle(self, sig=None):
+        """画面长时间无变化就自动停，避免一直占着手机相机。
+
+        sig 由调用方传入（复用主循环已经算好的那一份）。以前这里自己又抓一次屏，
+        而主循环在「内容没变跳过发送」时每跳一次都要检查空闲，等于每帧抓两次屏，
+        比不优化还慢。
+        """
         if self.idle_timeout <= 0:
             return
-        try:
-            raw = self.source._grab_raw()
-            small = raw[::max(1, raw.shape[0] // 24), ::max(1, raw.shape[1] // 24)]
-            sig = int(small.astype("int64").sum())
-        except Exception:
-            return
+        if sig is None:
+            try:
+                raw = self.source._grab_raw()
+                small = raw[::max(1, raw.shape[0] // 24), ::max(1, raw.shape[1] // 24)]
+                sig = int(small.astype("int64").sum())
+            except Exception:
+                return
 
         now = time.time()
         if self._last_sig is None or sig != self._last_sig:
