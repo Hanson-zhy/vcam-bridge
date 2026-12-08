@@ -138,6 +138,7 @@ jobs:
             startsWith(steps.ver.outputs.tag, '0.') && ' · 测试版' || '' }}
           prerelease: true
           generate_release_notes: false
+          body_path: RELEASE_NOTES.md
           files: |
             pc/gui/dist/VCamConsole-${{ matrix.arch }}.exe
             pc/gui/dist/VCamConsole-${{ matrix.arch }}-onedir.zip

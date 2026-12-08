@@ -188,8 +188,7 @@ jobs:
             startsWith(steps.ver.outputs.tag, '0.') && ' · 测试版' || '' }}
           prerelease: true
           generate_release_notes: false
-          body: |
-            **测试版，未经完整验证，请勿直接用于演示。**
+          body_path: RELEASE_NOTES.md
 
             由 GitHub Actions 自动构建，commit `${{ github.sha }}`。
 
