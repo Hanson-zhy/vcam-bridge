@@ -27,13 +27,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", default=None,
                     help="输出文件名（不含 .exe），默认 VCamConsole-<架构>")
+    ap.add_argument("--onedir", action="store_true",
+                    help="打成文件夹而不是单文件。启动快 3-5 倍"
+                         "（onefile 每次启动都要把几十 MB 解压到临时目录），"
+                         "代价是分发时是一个压缩包而不是单个 exe")
     a = ap.parse_args()
     NAME = a.name or "%s-%s" % (DEFAULT_NAME, default_arch())
     print("platform:", platform.architecture()[0], "-> name:", NAME)
 
     args = [
         sys.executable, "-m", "PyInstaller",
-        "--noconfirm", "--clean", "--onefile", "--windowed",
+        "--noconfirm", "--clean", "--windowed",
+        # onefile 每次启动都要把整包解压到临时目录，启动明显慢；
+        # onedir 直接跑目录里的 exe，启动快得多。按需选择。
+        "--onedir" if a.onedir else "--onefile",
         "--name", NAME,
         "--paths", HERE,
         # mss / PIL 之类的隐藏导入
