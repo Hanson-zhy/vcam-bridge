@@ -96,6 +96,22 @@ jobs:
           Compress-Archive -Path "$dir/*" -DestinationPath "dist/VCamConsole-${{ matrix.arch }}-onedir.zip" -Force
           Write-Host ("zip: {0:N1} MB" -f ((Get-Item "dist/VCamConsole-${{ matrix.arch }}-onedir.zip").Length / 1MB))
 
+      # 第三份：安装版。用 onedir 的文件夹做安装源，装完启动就是快的。
+      # NSIS 在 windows-latest 镜像里自带。
+      - name: Build installer (NSIS)
+        working-directory: pc/gui
+        shell: pwsh
+        run: |
+          $ver = (Get-Content ../../VERSION -Raw).Trim()
+          $arch = "${{ matrix.arch }}"
+          $maker = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $maker)) { $maker = "makensis" }
+          & $maker /DARCH=$arch /DVERSION=$ver installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis 失败" }
+          $out = "dist/VCamConsole-$arch-setup.exe"
+          if (-not (Test-Path $out)) { throw "安装包未生成: $out" }
+          Write-Host ("setup: {0:N1} MB" -f ((Get-Item $out).Length / 1MB))
+
       - name: Verify artifact
         working-directory: pc/gui
         shell: pwsh
@@ -119,6 +135,7 @@ jobs:
           path: |
             pc/gui/dist/VCamConsole-${{ matrix.arch }}.exe
             pc/gui/dist/VCamConsole-${{ matrix.arch }}-onedir.zip
+            pc/gui/dist/VCamConsole-${{ matrix.arch }}-setup.exe
           if-no-files-found: error
 
       # 版本号同样取自 VERSION，保证与模块构建进同一个 Release
@@ -142,3 +159,4 @@ jobs:
           files: |
             pc/gui/dist/VCamConsole-${{ matrix.arch }}.exe
             pc/gui/dist/VCamConsole-${{ matrix.arch }}-onedir.zip
+            pc/gui/dist/VCamConsole-${{ matrix.arch }}-setup.exe
