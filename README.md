@@ -89,6 +89,10 @@ PC 侧                                   手机侧
 
 **不能写**：`0x1000`（MTK UFBC，硬件级封闭，已实测八条路径全部失败，见报告 §五）
 
+**传输侧**：电脑端只发「画面有变化」的帧，画面静止时每 3 秒保活一帧
+（3 秒是对着手机端 5 秒陈旧阈值算出来的）。对着一个不动的二维码，带宽占用接近 0。
+细节见 [docs/课件-电脑端算法说明.md](docs/课件-电脑端算法说明.md)。
+
 ---
 
 ## 快速开始
@@ -188,42 +192,107 @@ adb shell su -c 'setprop persist.vcam.enable 0'   # 临时关闭画面替换
 
 ```
 vcam/
-├── native/
-│   ├── vcam.cpp                注入库（885 行，回调层为主 + 流层兜底）
+├── native/                     注入库（C++）
+│   ├── vcam.cpp                注入库本体（1258 行）：四条钩子、写帧、旋转、剥人脸元数据
+│   ├── inject/vcam_inject.c    ptrace 注入器（308 行）
+│   ├── launcher.c              模块开机时的调用入口
+│   ├── third_party/            And64InlineHook
 │   └── CMakeLists.txt
-├── inject/
-│   └── vcam_inject.c           ptrace 注入器
-├── module/                     KernelSU 模块
-│   ├── bin/vcam_recv.js        手机侧收帧服务（监听 8400）
-│   ├── bin/watchdog.sh         cameraserver 重启后自动重新注入
-│   └── service.sh
-├── pc/
-│   ├── server.py               PC 端推流服务
-│   ├── test_frames.py          测试帧源（二维码 + 时钟 + 心跳条）
-│   └── qr/                     二维码素材
-├── backup/                     关键版本存档
-├── docs/                       验证记录
-├── 技术调研报告.md              完整调研 + 研究过程 + 被推翻的判断及原理
-└── AGENTS.md → ../AGENTS.md     工作区实战手册
+├── module/                     KernelSU 模块（刷进手机的那部分）
+│   ├── bin/vcam_recv.js        手机侧收帧服务，监听 8400（129 行）
+│   ├── bin/vcam_ctl.sh         控制脚本：启停、看状态、手动注入、恢复
+│   ├── service.sh              开机启动 + 看门狗（cameraserver 重启后自动重注）
+│   ├── sepolicy.rule           六条 SELinux 规则，**开机自动加载**
+│   └── customize.sh / module.prop
+├── pc/                         电脑端（Python）
+│   ├── gui/                    Qt5 控制台，这是实际在用的客户端
+│   │   ├── stream_server.py    抓屏 → 裁取景区 → 补黑边 → 转 I420 → 画叠加信息
+│   │   ├── push_client.py      TCP 推流：帧哈希、3 秒保活、断线重连
+│   │   ├── ui_panel.py         主界面
+│   │   ├── ui_frame.py         取景框（可拖拽，且不参与截屏）
+│   │   ├── wincap.py           让自身窗口不出现在推流画面里
+│   │   ├── build_exe.py        打 EXE（--onefile / --onedir）
+│   │   └── installer.nsi       打安装包（NSIS）
+│   ├── server.py               旧版 HTTP 拉流（保留可回退）
+│   ├── test_frames.py          测试帧源：二维码 + 时钟 + 心跳条
+│   └── animate_demo.py         动态演示源：平移 + 计时
+├── android/                    安卓侧辅助（测试 App 等）
+│                               ※ LSPosed 模块是早期废弃路线，已从发布包里剔除
+├── tools/                      调研期探针：dump 相机 API 与符号表
+├── backup/                     关键节点快照，出问题可对照
+├── docs/                       文档：调研、架构、踩坑记录、课件材料、问答整理
+├── .github/workflows/          CI：模块构建 + EXE 构建
+├── VERSION                     版本号，CI 用它当 Release tag
+├── RELEASE_NOTES.md            发版说明，CI 用它当 Release 正文
+├── 技术调研报告.md              完整调研过程 + 被推翻的判断及原理
+└── README.md
 ```
 
 ---
 
-## 构建
+## 构建与分发
 
-GitHub Actions 交叉编译（`.github/workflows/`）：
+### 版本号怎么定
 
-```bash
-git push origin main          # 触发构建
-# 产物：vcam-module artifact（含 libvcam.so + 模块文件）
+仓库根目录的 `VERSION` 决定 Release 的 tag 和名字：
+
+```
+VERSION = 0.1.0    →    tag 0.1.0，标题「0.1.0 · 测试版」
 ```
 
-也可本地构建（需 Android NDK）：
+按语义化版本：**第一位是主版本**，`0` 表示尚未稳定的测试版、`1` 表示正式版；
+**第二位加功能时递增**，**第三位修 bug 时递增**。
+
+`VERSION` 不变时，多次构建都写进同一个 Release（附件覆盖更新），
+不会每提交一次就多一个版本。
+
+### 什么会触发构建
+
+只有**程序本身**变化才会构建，改文档不会产出 Release：
+
+| 工作流 | 触发路径 |
+|---|---|
+| 模块（`build.yml`） | `native/` `module/` `android/` `tools/` `VERSION` |
+| EXE（`build-exe.yml`） | `pc/` `VERSION` |
+
+### 三种分发形态
+
+| 形态 | 文件 | 特点 |
+|---|---|---|
+| **免安装** | `VCamConsole-<arch>-onedir.zip` | 解压即用、不写注册表、**启动最快**（推荐） |
+| **安装版** | `VCamConsole-<arch>-setup.exe` | 双击安装，自动建桌面/开始菜单快捷方式，带卸载 |
+| **单文件** | `VCamConsole-<arch>.exe` | 一个文件好拷贝，但**启动慢 3–5 倍** |
+
+`<arch>` 取 `x86_64`（64 位）或 `x86`（32 位）。
+
+**为什么单文件版慢**：整个运行时压在 exe 里，每次双击都要先把约 56 MB
+解压到临时目录再运行。另外两种是文件夹形式，直接加载，省掉这一步。
+
+### 本地构建
+
+模块（需要 Android NDK）：
 
 ```bash
 export ANDROID_NDK_HOME=<ndk 路径>
-cd native && cmake -B build -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
-  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-34 && cmake --build build
+cd native && cmake -B build \
+  -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-34 \
+  && cmake --build build
+```
+
+EXE（只能在 Windows 上打，PyInstaller 不能交叉编译）：
+
+```bash
+cd pc/gui
+python build_exe.py            # 单文件
+python build_exe.py --onedir   # 文件夹版，启动快
+```
+
+安装包（可选，需要 NSIS）：
+
+```bash
+cd pc/gui
+makensis /DARCH=x86_64 /DVERSION=$(cat ../../VERSION) installer.nsi
 ```
 
 ---
@@ -249,9 +318,9 @@ git checkout backup/research-version
 | 限制 | 说明 |
 |---|---|
 | 上屏流无法替换 | `0x1000` 硬件级封闭；屏幕上显示什么取决于 App 的流组合（详见调研报告 §3.1） |
-| 帧率受网络影响 | Tailscale DERP 中继约 600 KB/s；局域网直连无此问题 |
+| 帧率受网络影响 | 实测走 Tailscale DERP 中继约 780 KB/s，720p 一帧 1.35 MB → 0.56 fps；降到 640×480 约 1.1 fps。已加「画面没变就不重发」，静止画面几乎不占带宽 |
 | 前置摄像头方向 | 前置通常需 270° 旋转 + 镜像，当前未处理 |
-| SELinux 需按规则放行 | 六条规则见调研报告 §6.4；Enforcing 下可用（`ksud sepolicy apply` 热加载验证） |
+| SELinux 规则 | 六条规则见调研报告 §6.4，由 `sepolicy.rule` 在**开机时自动加载**，不需要手动执行命令；Enforcing 下可正常工作 |
 | cameraserver 重启后需重新注入 | 由看门狗兜底 |
 
 ---
