@@ -1,0 +1,12 @@
+# VCam 控制台（PC 端）依赖
+# Python 3.8+（Win7 最高只能到 3.8）
+#
+# 安装：pip install -r pc/gui/requirements.txt
+#
+# Qt 版本二选一，代码会自动识别用哪个：
+#   PySide2（Qt5，支持 Win7/10/11）—— 推荐
+#   PyQt5  （Qt5，支持 Win7/10/11）—— 等价替代
+PySide2==5.15.2.1 ; python_version >= "3.8"
+numpy>=1.20
+mss>=6.1
+Pillow>=8.0
