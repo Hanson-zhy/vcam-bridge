@@ -55,7 +55,12 @@ class Controller(QObject):
         self.region = None
         self.overlay = {"clock": False, "text": "", "heartbeat": False}
         self.region_locked = True
-        self.idle_timeout = 60
+        # 0 = 不自动停止。
+        # 以前默认 60 秒，但「对着一个二维码」本来就是静止画面：
+        # 加了帧哈希之后静止判定变准了，60 秒一到就自动停推，
+        # 手机端随即判定共享帧陈旧、放行真实相机，扫码就扫不出来了。
+        # 保活帧本身很便宜，没有停的必要。
+        self.idle_timeout = 0
         self.last_error = ""
 
         self._timer = QTimer(self)
