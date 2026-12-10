@@ -138,13 +138,9 @@ class PanelWindow(QWidget):
         grid.addWidget(_dim("无变化超时"), 2, 0)
         self.idle_box = QSpinBox()
         self.idle_box.setRange(0, 3600)
-        # 默认 0（不自动停止）。二维码本身就是静止画面，
-        # 自动停推会让手机端判定共享帧陈旧、放行真实相机，扫码就失效了。
-        self.idle_box.setValue(0)
+        self.idle_box.setValue(60)
         self.idle_box.setSuffix(" 秒")
-        self.idle_box.setSpecialValueText("不自动停止")
-        self.idle_box.setToolTip("画面这么久没有变化就自动停止推流，让手机相机恢复正常。\n"
-                                 "默认 0 = 不自动停止（推荐：对着二维码时画面本来就是静止的）")
+        self.idle_box.setToolTip("画面这么久没有变化就自动停止推流，\n让手机相机恢复正常。0 = 不超时")
         grid.addWidget(self.idle_box, 2, 1)
 
         # 「手机端恢复延迟」不再显示在界面上（它是手机侧属性，

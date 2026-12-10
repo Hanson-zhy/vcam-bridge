@@ -30,7 +30,7 @@ class PhonePusher(object):
     """把 ScreenSource 产出的帧推到手机。"""
 
     def __init__(self, host, port=PHONE_PORT, source=None, fps=15.0,
-                 idle_timeout=0):
+                 idle_timeout=60):
         self.host = host
         self.port = int(port)
         self.source = source
@@ -174,10 +174,6 @@ class PhonePusher(object):
 
     # 画面没变时最多隔这么久也要发一帧。
     # 手机端判定共享帧陈旧的阈值是 5 秒（persist.vcam.stale），取 3 秒留余量。
-    #
-    # 注意代价：720p 一帧 1.35 MB，每 3 秒一帧就是 450 KB/s，
-    # 几乎吃掉整条中继链路。所以演示时建议把输出尺寸降到 640×480
-    # （一帧 0.45 MB → 150 KB/s），既够扫码又不占满带宽。
     KEEPALIVE_SEC = 3.0
 
     def _push_loop(self, sock):
