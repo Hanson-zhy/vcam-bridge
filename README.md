@@ -24,7 +24,7 @@
 - 会在时间允许的范围内持续维护，修 bug、补文档、跟新机型的适配都会做
 - 但不承诺固定周期，也不保证长期支持某些特定的 ROM 或内核版本
 - 有想法、遇到问题、或者想让它支持你的机型，**欢迎提 [Issue](https://github.com/Hanson-zhy/vcam-bridge/issues)**——
-  提得越具体（机型、Android 版本、日志）越容易定位（当然直接提 **[PR](https://github.com/Hanson-zhy/vcam-bridge/pulls)也行**）
+  提得越具体（机型、Android 版本、日志）越容易定位（当然直接提 **[PR](https://github.com/Hanson-zhy/vcam-bridge/pulls)** 也行）
 
 代码和文档都在仓库里，**踩坑记录比结论更完整**，
 如果你也在做类似的事，那些「为什么这条路走不通」的部分可能比最终方案更有用。
@@ -55,21 +55,34 @@
 
 ## 原理
 
+```mermaid
+mindmap
+  root((微信扫一扫<br/>扫出电脑屏幕上的码))
+    电脑侧
+      框住要推的那块屏幕
+      抓屏并补黑边缩放
+      转成相机能直接用的原始画面
+      裸 TCP 主动连手机 8400
+    传输
+      不压缩 传裸像素
+      1280x720 一帧 1.35 MB
+      只发有变化的帧
+      静止时每 3 秒保活一帧
+    手机侧
+      vcam_recv.js 监听 8400
+      原子写入共享帧文件
+      libvcam.so 注入 cameraserver
+        四条钩子汇入 paint
+    相机服务里
+      预览流 0x1000 私有格式 原样放行
+      分析流 0x23 标准格式 替换成电脑画面
+    结果
+      微信 onPreviewFrame 拿到电脑画面
+      QBar 解码
+      扫码成功
 ```
-PC 侧                                   手机侧
-┌────────────────────┐          ┌─────────────────────────────────┐
-│ test_frames.py     │          │ vcam_recv.js（独立 Node 进程）   │
-│ 生成 I420 帧        │ 裸 TCP   │   收帧 → 原子写入                 │
-│ 裸 TCP 推流        │ ───────► │   /data/misc/cameraserver/       │
-│ （电脑主动连手机）  │          │     vcam_frame.i420              │
-└────────────────────┘          │          ↓ mmap                  │
-                                │ libvcam.so（注入 cameraserver）   │
-                                │   三个流输出钩子 → paint()        │
-                                │          ↓                       │
-                                │ 微信 ScanView.onPreviewFrame      │
-                                │   → QBar 解码 → 扫码成功          │
-                                └─────────────────────────────────┘
-```
+
+一句话：**电脑把画面推给手机，手机在系统相机服务里把它换成相机的一帧**。
 
 微信扫码时同时存在两路流：
 
@@ -202,7 +215,7 @@ vcam/
 │   ├── bin/vcam_recv.js        手机侧收帧服务，监听 8400（129 行）
 │   ├── bin/vcam_ctl.sh         控制脚本：启停、看状态、手动注入、恢复
 │   ├── service.sh              开机启动 + 看门狗（cameraserver 重启后自动重注）
-│   ├── sepolicy.rule           六条 SELinux 规则，**开机自动加载**
+│   ├── sepolicy.rule           六条 SELinux 规则，开机自动加载
 │   └── customize.sh / module.prop
 ├── pc/                         电脑端（Python）
 │   ├── gui/                    Qt5 控制台，这是实际在用的客户端

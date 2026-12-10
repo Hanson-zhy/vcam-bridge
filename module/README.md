@@ -25,7 +25,7 @@ Camera3 的 App（系统相机、微信扫一扫、扫码类 App……）看到�
 ├── service.sh              开机 late_start 阶段以 root 执行：起收帧服务 + 起看门狗
 ├── post-fs-data.sh         开机早期：persist.vcam.enable 缺省时补 1
 ├── module.prop             模块元数据
-├── sepolicy.rule           SELinux 规则（**改了必须重启才生效**）
+├── sepolicy.rule           SELinux 规则（改了必须重启才生效）
 ├── customize.sh            安装脚本
 └── bin/
     ├── vcam_inject         ptrace 注入器（CI 构建产物）

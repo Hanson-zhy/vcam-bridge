@@ -29,7 +29,9 @@ python -m pip install PySide2==5.15.2.1 numpy mss
 
 ### Windows 7（机房）
 1. 装 **Python 3.8.10**（[官网最后一个支持 Win7 的版本](https://www.python.org/downloads/release/python-3810/)）
-2. ```bat
+2. 装依赖：
+
+   ```bat
    python -m pip install PySide2==5.15.2.1 numpy mss
    ```
 
@@ -144,7 +146,7 @@ adb shell su -c 'setprop persist.vcam.stale 3'
 
 ```
 方向：电脑（客户端） → 手机（服务端，固定端口 8400）
-传输：裸 TCP 字节流，**不是 HTTP**——连上就持续写「16 字节头 + I420」
+传输：裸 TCP 字节流，不是 HTTP——连上就持续写「16 字节头 + I420」
 
 （`/frame.yuv`、`/stream.yuv` 是旧版「手机来拉」的 HTTP 端点，
 仍保留在 stream_server.py 里作为备选模式，当前不走。）
