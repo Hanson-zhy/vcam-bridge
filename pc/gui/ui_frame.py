@@ -60,8 +60,21 @@ class RegionFrame(QWidget):
         self.update()
 
     def region(self):
+        """返回**真正要推流的内容区**，不含标题条和边框。
+
+        为什么不是整个窗口：取景框自己的标题条（HEADER_H 高）和 2px 边框
+        会被一起截进画面里，手机上就能看到「VCam 取景区 560×400 已锁定」那条灰栏。
+
+        试过 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) 让系统把本窗口
+        从截屏里排除，但 mss 用的是桌面 DC 的 BitBlt，这条路不遵守那个标记，
+        排除不生效。所以改成几何上内缩：把装饰部分挤到截取矩形之外。
+        """
         g = self.geometry()
-        return (g.x(), g.y(), g.width(), g.height())
+        x = g.x() + BORDER
+        y = g.y() + HEADER_H + BORDER
+        w = max(2, g.width() - 2 * BORDER)
+        h = max(2, g.height() - HEADER_H - 2 * BORDER)
+        return (x, y, w, h)
 
     def set_size(self, w, h):
         g = self.geometry()
