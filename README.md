@@ -100,7 +100,14 @@ mindmap
 
 **能写**：`0x23`（YUV_420_888）、`0x11`（NV21）、`YV12`
 
-**不能写**：`0x1000`（MTK UFBC，硬件级封闭，已实测八条路径全部失败，见报告 §五）
+**不能写**：`0x1000`（硬件级封闭，已实测八条路径全部失败，见报告 §五）
+
+> **平台说明**：`0x1000` 是**厂商私有格式编号**，不是 Android 标准值
+> （标准里 `0x22` 是 IMPLEMENTATION_DEFINED、`0x23` 是 YCbCr_420_888）。
+> 本项目的私有格式判定来自 **MTK（联发科）平台**的实测——MTK 这块叫 UFBC 压缩缓冲区，
+> 只有 ISP 能写、显示控制器能读。
+> 换到高通、海思等平台，私有格式编号和缓冲行为都可能不同，需要按新机型重新确认，
+> 不能直接套用。`0x23` / `0x11` / YV12 这几个标准格式的写帧逻辑是通用的。
 
 **传输侧**：电脑端只发「画面有变化」的帧，画面静止时每 3 秒保活一帧
 （3 秒是对着手机端 5 秒陈旧阈值算出来的）。对着一个不动的二维码，带宽占用接近 0。
@@ -108,122 +115,75 @@ mindmap
 
 ---
 
-## 快速开始
+## 直接使用（现成版本）
 
-下面的命令都是最普通的形式，一条条敲就行。
+不用编译，下载 Release 里的三个文件就能跑：
 
-> 只有一台设备连着时 `adb` 直接用；同时连了多台，在 `adb` 后面加 `-s <序列号>`。
+| 文件 | 用途 |
+|---|---|
+| `vcam-module.zip` | 手机端模块 |
+| `VCamConsole-<架构>-setup.exe` | 电脑端控制台（安装版，推荐） |
+| `VCamConsole-<架构>-onedir.zip` | 电脑端控制台（免安装，解压即用） |
 
----
+`<架构>` 取 `x86_64`（64 位系统）或 `x86`（32 位系统）。
+
+### 准备
+
+| | 要求 |
+|---|---|
+| 手机 | Android，**需要 root**（KernelSU 或 Magisk）。已在 Android 17 / MTK 平台验证 |
+| 电脑 | Windows 7 / 10 / 11，64 位（32 位另有版本） |
+| 网络 | 手机与电脑能互通即可。同一局域网最快；跨网络可用 Tailscale 组网 |
+| 依赖 | 电脑端**不需要**装 Python 或任何运行库 |
 
 ### 1. 装手机模块
 
-把 `vcam-module.zip` 装进 KernelSU / Magisk（管理器里「从本地安装」），然后**重启手机**。
+把 `vcam-module.zip` 传到手机，在 KernelSU 管理器里「从本地安装」，然后**重启手机**。
 
-重启后确认模块已挂载：
+安全策略会随模块在开机时自动加载，不需要手动执行任何命令。
 
-```bash
-adb shell su -c "ls -l /data/adb/modules/vcam_bridge/system/lib64/libvcam.so"
-```
+### 2. 打开电脑控制台
 
-### 2. 电脑端
+双击 `VCamConsole-<架构>-setup.exe` 安装，或解压 `-onedir.zip` 后直接运行里面的 exe。
 
-**方式一：用打包好的 EXE（推荐）**
+界面上「未启动」表示当前没有推流。
 
-`VCamConsole-<架构>-setup.exe` 安装，或解压 `-onedir.zip` 直接运行。
+### 3. 填手机 IP
 
-**方式二：从源码运行**
+在控制台「手机地址」里填**手机的 IP**（不是电脑自己的），端口固定 `8400`。
 
-```bash
-python3 -m venv .venv
-. .venv/bin/activate            # Windows：.venv\Scripts\activate
-pip install -r pc/gui/requirements.txt
-python3 pc/gui/main.py
-```
+| 场景 | 怎么看手机 IP |
+|---|---|
+| 同一局域网 | 手机「设置 → WLAN → 当前网络 → IP 地址」 |
+| Tailscale 组网 | Tailscale 应用里显示的 `100.x.x.x` |
 
-> 需要 Python 3.8+；Win7 最高只支持 3.8。依赖 PySide2（Qt5）或 PyQt5，代码自动识别。
+### 4. 框选并启动推流
 
-### 3. 手机侧收帧服务
+1. 点「显示取景框」，屏幕上出现一个蓝色边框
+2. 拖动它框住要推给手机的那块屏幕区域
+3. 点「启动推流」
 
-模块开机时会自启，一般不用手动执行。需要重启一次时：
-
-```bash
-adb shell su -c "/data/adb/modules/vcam_bridge/bin/vcam_ctl.sh restart"
-adb shell su -c "/data/adb/modules/vcam_bridge/bin/vcam_ctl.sh status"
-```
-
-### 4. 手动注入（模块没自启时）
-
-`libvcam.so` 来自构建产物（`native/build/libvcam.so`，或 Release 里的模块包）。
-
-```bash
-adb push libvcam.so /data/local/tmp/libvcam.so
-
-adb shell su -c "umount /system/lib64/libvcam.so 2>/dev/null; true"
-adb shell su -c "chcon u:object_r:system_file:s0 /data/local/tmp/libvcam.so"
-adb shell su -c "mount --bind /data/local/tmp/libvcam.so /system/lib64/libvcam.so"
-
-adb shell su -c "setprop ctl.stop cameraserver"
-adb shell su -c "setprop ctl.start cameraserver"
-
-# pidof 要在手机上求值，所以外层用单引号
-adb shell 'su -c "/data/adb/modules/vcam_bridge/bin/vcam_inject $(pidof cameraserver) /system/lib64/libvcam.so"'
-```
-
-> `vcam_inject` 和 `libvcam.so` 都由 CI 构建，仓库里没有二进制。
-> cameraserver 重启后注入会失效，模块的 `service.sh` 里有看门狗兜底。
+成功后左侧出现绿点，写着「已连接手机，正在推送」；
+底部显示「已连接」和已发送帧数；按钮变成红色的「停止推流」。
 
 ### 5. 验证
 
-电脑控制台里填**手机的 IP**（不是电脑自己的），端口 `8400`，点「启动推流」。
-然后打开手机相机 → 应看到电脑画面；打开微信扫一扫 → 应能扫出电脑上的二维码。
+打开手机相机 → 应看到电脑画面；打开微信扫一扫 → 应能扫出电脑上的二维码。
 
-注入日志：
+**怎么确认真的生效**：在电脑上**当场生成一个随机内容的二维码**（用草料二维码之类的在线工具），
+手机扫出来必须和电脑上**一字不差**。那个字符串真实世界里不存在，所以扫出来只可能来自电脑。
 
-```bash
-adb logcat -s VCamNative:V
-```
+### 停止与卸载
 
-正常输出：
-
-```
-已安装 target=... × 3
-0x1000 放行（UFBC 私有格式，不做任何处理）
-发现流: 2340x1080 fmt=0x23
-共享帧已贴入第 1 帧：源 480x360 → 目标 2340x1080（等比 1440x1080，黑边 左右450）
-```
-
----
-
-### 附：不用 GUI 的最小验证（开发者）
-
-没有图形环境、或想单独测链路时，可以用测试帧源代替屏幕抓取：
-
-```bash
-pip install segno opencv-python-headless
-python3 pc/test_frames.py --port 8000 --qr pc/qr/user_qr.png
-```
-
-它在本机 `:8000` 上生成带二维码和时间码的 I420 帧：
-
-| 端点 | 说明 |
+| 目的 | 操作 |
 |---|---|
-| `/frame.yuv` | 单帧，16 字节头 + I420 |
-| `/stream.yuv` | 单连接持续流 |
-| `/status` | 状态与帧率 |
+| 暂停推流 | 控制台点「停止推流」 |
+| 手机恢复真实相机 | 停止推流后等约 5 秒，自动恢复 |
+| 临时禁用 | `adb shell su -c "setprop persist.vcam.enable 0"` |
+| 彻底卸载 | KernelSU 管理器里禁用模块 → 重启 |
 
-帧格式（小端）：
-
-```
-[0:4]   "VCAM"
-[4:8]   width   u32
-[8:12]  height  u32
-[12:16] format  u32 = 1 (I420)
-[16:]   Y(w*h) + U(w/2*h/2) + V(w/2*h/2)，紧排
-```
-
-> 这条是**拉流**模式（手机来取），当前产品方向是**推流**（电脑连手机的 8400），
-> 保留它只为在不装 GUI 的情况下验证「共享帧 → 注入库 → 相机缓冲区」这一段。
+> 完整的图文操作手册见 [docs/项目说明与使用手册.md](docs/项目说明与使用手册.md)，
+> 含十步实拍截图和常见问题排查。
 
 ---
 
@@ -350,6 +310,108 @@ python build_exe.py --onedir   # 文件夹版，启动快
 cd pc/gui
 makensis /DARCH=x86_64 /DVERSION=$(cat ../../VERSION) installer.nsi
 ```
+
+---
+
+## 自行编译与手动部署
+
+### 环境
+
+| | 要求 |
+|---|---|
+| 手机端 | Android NDK（r26 及以上），CMake 3.22+ |
+| 电脑端 | Python 3.8+（Win7 最高只到 3.8） |
+| 打包 | PyInstaller（打 EXE）、NSIS（打安装包） |
+
+### 编译注入库
+
+```bash
+# libvcam.so —— 注入进 cameraserver 的库
+cmake -B native/build -S native \
+  -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a \
+  -DANDROID_PLATFORM=android-33
+cmake --build native/build -j
+
+# vcam_inject —— ptrace 注入器
+$CC --target=aarch64-linux-android33 native/inject/vcam_inject.c -o vcam_inject -static
+```
+
+> 也可以直接让 CI 编：推一个 tag 或在 Actions 里手动触发，产物在 Release / artifacts 里。
+> 版本号规则、触发条件见下一节。
+
+### 手动部署（不走模块自启时）
+
+模块正常工作时不需要这一步。手工调试时按顺序执行：
+
+```bash
+adb push libvcam.so /data/local/tmp/libvcam.so
+
+adb shell su -c "umount /system/lib64/libvcam.so 2>/dev/null; true"
+adb shell su -c "chcon u:object_r:system_file:s0 /data/local/tmp/libvcam.so"
+adb shell su -c "mount --bind /data/local/tmp/libvcam.so /system/lib64/libvcam.so"
+
+adb shell su -c "setprop ctl.stop cameraserver"
+adb shell su -c "setprop ctl.start cameraserver"
+
+# pidof 要在手机上求值，所以外层用单引号
+adb shell 'su -c "/data/adb/modules/vcam_bridge/bin/vcam_inject $(pidof cameraserver) /system/lib64/libvcam.so"'
+```
+
+> `vcam_inject` 和 `libvcam.so` 都由 CI 构建，仓库里没有二进制。
+> cameraserver 重启后注入会失效，模块的 `service.sh` 里有看门狗兜底。
+
+### 手机侧收帧服务
+
+```bash
+adb shell su -c "/data/adb/modules/vcam_bridge/bin/vcam_ctl.sh restart"
+adb shell su -c "/data/adb/modules/vcam_bridge/bin/vcam_ctl.sh status"
+```
+
+### 看注入日志
+
+```bash
+adb logcat -s VCamNative:V
+```
+
+正常输出：
+
+```
+已安装 target=... × 3
+0x1000 放行（UFBC 私有格式，不做任何处理）
+发现流: 2340x1080 fmt=0x23
+共享帧已贴入第 1 帧：源 480x360 → 目标 2340x1080（等比 1440x1080，黑边 左右450）
+```
+
+### 不用 GUI 的最小验证
+
+没有图形环境、或想单独测链路时，用测试帧源代替屏幕抓取：
+
+```bash
+pip install segno opencv-python-headless
+python3 pc/test_frames.py --port 8000 --qr pc/qr/user_qr.png
+```
+
+它在本机 `:8000` 上生成带二维码和时间码的 I420 帧：
+
+| 端点 | 说明 |
+|---|---|
+| `/frame.yuv` | 单帧，16 字节头 + I420 |
+| `/stream.yuv` | 单连接持续流 |
+| `/status` | 状态与帧率 |
+
+帧格式（小端）：
+
+```
+[0:4]   "VCAM"
+[4:8]   width   u32
+[8:12]  height  u32
+[12:16] format  u32 = 1 (I420)
+[16:]   Y(w*h) + U(w/2*h/2) + V(w/2*h/2)，紧排
+```
+
+> 这条是**拉流**模式（手机来取），当前产品方向是**推流**（电脑连手机的 8400），
+> 保留它只为在不装 GUI 的情况下验证「共享帧 → 注入库 → 相机缓冲区」这一段。
 
 ---
 
