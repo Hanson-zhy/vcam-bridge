@@ -110,38 +110,20 @@ mindmap
 
 ## 快速开始
 
-### 先设好两个变量
+下面的命令都是最普通的形式，一条条敲就行。
 
-下面所有命令都用这两个，按自己的机器填一次即可：
-
-```bash
-# 设备序列号：$ adb devices 输出里那台设备，例如 emulator-5554 或 192.168.1.5:5555
-export SERIAL=<你的设备序列号>
-# 之后所有 adb 命令统一写成 $A，不用每条都重复 -s
-export A="adb -s $SERIAL"
-# 模块安装目录，KernelSU / Magisk 固定在这个路径
-export MOD=/data/adb/modules/vcam_bridge
-```
-
-> Windows PowerShell 里把 `export` 换成 `$env:`：
-> `$env:SERIAL="192.168.1.5:5555"; $env:A="adb -s $env:SERIAL"`。
-> 命令里出现 `$A shell` 时改用 `adb -s $env:SERIAL shell`。
+> 只有一台设备连着时 `adb` 直接用；同时连了多台，在 `adb` 后面加 `-s <序列号>`。
 
 ---
 
 ### 1. 装手机模块
 
-用构建产出的模块包，装进 KernelSU / Magisk，然后**重启手机**。
+把 `vcam-module.zip` 装进 KernelSU / Magisk（管理器里「从本地安装」），然后**重启手机**。
 
-```bash
-$A install -r vcam-module.zip      # 可选：有些管理器支持命令行安装
-```
-
-更稳妥的做法是在 KernelSU 管理器里「从本地安装」，选 `vcam-module.zip`。
 重启后确认模块已挂载：
 
 ```bash
-$A shell su -c "ls -l $MOD/system/lib64/libvcam.so"
+adb shell su -c "ls -l /data/adb/modules/vcam_bridge/system/lib64/libvcam.so"
 ```
 
 ### 2. 电脑端
@@ -161,13 +143,13 @@ python3 pc/gui/main.py
 
 > 需要 Python 3.8+；Win7 最高只支持 3.8。依赖 PySide2（Qt5）或 PyQt5，代码自动识别。
 
-### 3. 手机侧起收帧服务
+### 3. 手机侧收帧服务
 
 模块开机时会自启，一般不用手动执行。需要重启一次时：
 
 ```bash
-$A shell su -c "$MOD/bin/vcam_ctl.sh restart"
-$A shell su -c "$MOD/bin/vcam_ctl.sh status"
+adb shell su -c "/data/adb/modules/vcam_bridge/bin/vcam_ctl.sh restart"
+adb shell su -c "/data/adb/modules/vcam_bridge/bin/vcam_ctl.sh status"
 ```
 
 ### 4. 手动注入（模块没自启时）
@@ -175,14 +157,17 @@ $A shell su -c "$MOD/bin/vcam_ctl.sh status"
 `libvcam.so` 来自构建产物（`native/build/libvcam.so`，或 Release 里的模块包）。
 
 ```bash
-$A push libvcam.so /data/local/tmp/libvcam.so
-$A shell su -c "umount /system/lib64/libvcam.so 2>/dev/null; \
-  chcon u:object_r:system_file:s0 /data/local/tmp/libvcam.so; \
-  mount --bind /data/local/tmp/libvcam.so /system/lib64/libvcam.so"
-$A shell su -c "setprop ctl.stop cameraserver; setprop ctl.start cameraserver"
+adb push libvcam.so /data/local/tmp/libvcam.so
 
-PID=$($A shell pidof cameraserver | tr -d '\r')
-$A shell su -c "$MOD/bin/vcam_inject $PID /system/lib64/libvcam.so"
+adb shell su -c "umount /system/lib64/libvcam.so 2>/dev/null; true"
+adb shell su -c "chcon u:object_r:system_file:s0 /data/local/tmp/libvcam.so"
+adb shell su -c "mount --bind /data/local/tmp/libvcam.so /system/lib64/libvcam.so"
+
+adb shell su -c "setprop ctl.stop cameraserver"
+adb shell su -c "setprop ctl.start cameraserver"
+
+# pidof 要在手机上求值，所以外层用单引号
+adb shell 'su -c "/data/adb/modules/vcam_bridge/bin/vcam_inject $(pidof cameraserver) /system/lib64/libvcam.so"'
 ```
 
 > `vcam_inject` 和 `libvcam.so` 都由 CI 构建，仓库里没有二进制。
@@ -196,7 +181,7 @@ $A shell su -c "$MOD/bin/vcam_inject $PID /system/lib64/libvcam.so"
 注入日志：
 
 ```bash
-$A logcat -s VCamNative:V
+adb logcat -s VCamNative:V
 ```
 
 正常输出：
@@ -251,8 +236,8 @@ python3 pc/test_frames.py --port 8000 --qr pc/qr/user_qr.png
 | ~~`persist.vcam.pc`~~ | — | **已不需要**（方向反转） |
 
 ```bash
-$A shell su -c "setprop persist.vcam.enable 0"   # 临时关闭画面替换
-$A shell su -c "setprop persist.vcam.enable 1"   # 重新打开
+adb shell su -c "setprop persist.vcam.enable 0"   # 临时关闭画面替换
+adb shell su -c "setprop persist.vcam.enable 1"   # 重新打开
 ```
 
 ---
