@@ -56,30 +56,23 @@
 ## 原理
 
 ```mermaid
-mindmap
-  root((微信扫一扫<br/>扫出电脑屏幕上的码))
-    电脑侧
-      框住要推的那块屏幕
-      抓屏并补黑边缩放
-      转成相机能直接用的原始画面
-      裸 TCP 主动连手机 8400
-    传输
-      不压缩 传裸像素
-      1280x720 一帧 1.35 MB
-      只发有变化的帧
-      静止时每 3 秒保活一帧
-    手机侧
-      vcam_recv.js 监听 8400
-      原子写入共享帧文件
-      libvcam.so 注入 cameraserver
-        四条钩子汇入 paint
-    相机服务里
-      预览流 0x1000 私有格式 原样放行
-      分析流 0x23 标准格式 替换成电脑画面
-    结果
-      微信 onPreviewFrame 拿到电脑画面
-      QBar 解码
-      扫码成功
+flowchart LR
+    subgraph PC["电脑侧"]
+        direction TB
+        A["框住要推的屏幕区域"] --> B["抓屏 + 补黑边 + 转 I420"]
+        B --> C["裸 TCP 主动连手机 8400"]
+    end
+
+    subgraph PH["手机侧"]
+        direction TB
+        D["vcam_recv.js 收帧"] --> E["原子写入<br/>vcam_frame.i420"]
+        E --> F["libvcam.so（注入 cameraserver）<br/>4 个钩子 → paint()"]
+        F --> G["memcpy 进相机缓冲区"]
+        G --> H["微信 ScanView.onPreviewFrame"]
+        H --> I["QBar 解码 → 扫码成功"]
+    end
+
+    C -->|"VCAM 头 + I420 裸像素"| D
 ```
 
 一句话：**电脑把画面推给手机，手机在系统相机服务里把它换成相机的一帧**。
