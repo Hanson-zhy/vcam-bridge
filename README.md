@@ -21,7 +21,7 @@
 
 也正因为是比赛项目，**更新节奏取决于能力和时间**：
 
-- 会在允许的范围内持续维护，修 bug、补文档、跟新机型的适配都会做
+- 会在时间允许的范围内持续维护，修 bug、补文档、跟新机型的适配都会做
 - 但不承诺固定周期，也不保证长期支持某些特定的 ROM 或内核版本
 - 有想法、遇到问题、或者想让它支持你的机型，**欢迎提 [Issue](https://github.com/Hanson-zhy/vcam-bridge/issues)**——
   提得越具体（机型、Android 版本、日志）越容易定位（当然直接提 **[PR](https://github.com/Hanson-zhy/vcam-bridge/pulls)也行**）
@@ -31,7 +31,7 @@
 
 ### 代码是 AI 写的
 
-**本项目的代码与文档全部由 AI 编写**（DeepSeek Harness 上的编码智能体）。
+**本项目的代码与文档全部由 AI 编写**（DeepSeek Harness）。
 人类参与的是：
 
 | 人的部分 | 具体做了什么 |
