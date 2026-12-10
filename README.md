@@ -143,8 +143,8 @@ P=$(adb -s $D shell pidof cameraserver)
 adb -s $D shell su -c "/data/adb/modules/vcam_bridge/bin/vcam_inject $P /system/lib64/libvcam.so"
 ```
 
-cameraserver 重启后注入会失效，生产中依赖看门狗（模块 `service.sh` 或
-`module/bin/watchdog.sh`，用 `setsid` 启动才能脱离 adb shell 存活）。
+cameraserver 重启后注入会失效，由模块的 `service.sh` 里的看门狗兜底
+（用 `setsid` 启动才能脱离 adb shell 存活）。
 
 ### 4. 手机侧起收帧服务
 
