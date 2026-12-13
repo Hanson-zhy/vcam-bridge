@@ -1,4 +1,7 @@
-# VcamTest · VCam 探针 App
+# VcamTest · 配套探针 App
+
+> 关于定位：本 App 是 VCam 项目的**配套测试工具**，自身独立。
+> 项目早期那条 LSPosed 模块路线已废弃、已从发布包中剔除；本 App 不属于它，也不随主项目发版。
 
 一个**不显示画面、只测量帧**的验证 App：它是判断「cameraservice 层的帧替换到底有没有生效」的量化工具。
 
@@ -15,23 +18,23 @@
 
 ## 安装
 
-`prebuilt/` 里有两个现成包，二选一：
+`apk/` 里放了两个已构建好的安装包，直接装就行（不必先自己编译）：
 
 | 文件 | 大小 | 说明 |
 |---|---|---|
-| `prebuilt/vcam-test-app-release.apk` | 28 KB | release 版，可直接安装 |
-| `prebuilt/vcam-test-app-debug.apk` | 40 KB | debug 版，便于 `adb logcat` 调试 |
+| `apk/vcam-test-app-release.apk` | 28 KB | release 版，可直接安装 |
+| `apk/vcam-test-app-debug.apk` | 40 KB | debug 版，便于 `adb logcat` 调试 |
 
 ```bash
-adb install -r prebuilt/vcam-test-app-release.apk
+adb install -r apk/vcam-test-app-release.apk
 # 或
-adb install -r prebuilt/vcam-test-app-debug.apk
+adb install -r apk/vcam-test-app-debug.apk
 ```
 
 两个包用的都是**演示用自签名密钥**（`keystore/vcam.jks`，密码明文写在 `app/build.gradle` 里），
 只为让 APK 能装上，没有任何安全性，不要用于正式发布。
 
-也可以不下载现成包，改用 CI 产物或自己编译：
+也可以不用这两个 APK，改用 CI 产物或自己编译：
 
 - CI：workflow **Build APK** 的 `apk` job，产物 artifact 名 `vcam-apk`
 - 本地：`./gradlew assembleRelease`（产物 `app/build/outputs/apk/release/app-release.apk`）

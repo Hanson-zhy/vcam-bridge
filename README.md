@@ -172,7 +172,7 @@ flowchart LR
 **VcamTest** 不显示画面，只读 `ImageReader` 收到的 YUV 帧，打印帧号、分辨率、亮度均值和 5 点采样指纹。
 
 ```bash
-adb install -r android/test-app/prebuilt/vcam-test-app-release.apk
+adb install -r android/test-app/apk/vcam-test-app-release.apk
 ```
 
 判断标准：**推流前**指纹每帧都在跳；**推流后**指纹几乎不变（固定为你框选区域那 5 个点的灰度）；
@@ -239,7 +239,7 @@ vcam/
 │   ├── server.py               旧版 HTTP 拉流（保留可回退）
 │   ├── test_frames.py          测试帧源：二维码 + 时钟 + 心跳条
 │   └── animate_demo.py         动态演示源：平移 + 计时
-├── android/test-app/           探针 App（只测量帧、不显示画面）+ prebuilt/ 现成 APK
+├── android/test-app/           配套探针 App（只测量帧、不显示画面）+ apk/ 已构建安装包
 │                               ※ LSPosed 模块是早期废弃路线，已从发布包里剔除
 ├── tools/                      调研期探针：dump 相机 API 与符号表
 ├── backup/                     关键节点快照，出问题可对照
