@@ -19,10 +19,21 @@
 
 `apk/` 里放了两个已构建好的安装包，直接装就行（不必先自己编译）：
 
-| 文件 | 大小 | 说明 |
-|---|---|---|
-| `apk/vcam-test-app-release.apk` | 28 KB | release 版，可直接安装 |
-| `apk/vcam-test-app-debug.apk` | 40 KB | debug 版，便于 `adb logcat` 调试 |
+| 文件 | 体积 | 实际构成 | 什么时候用 |
+|---|---|---|---|
+| `apk/vcam-test-app-release.apk` | 28 KB | 单 `classes.dex`（21.7 KB / 13 个类，已剥掉行号与局部变量调试信息）；`debuggable=false` | 日常验证，装完就用 |
+| `apk/vcam-test-app-debug.apk` | 40 KB | `debuggable=true`；类被拆成两个 dex（`classes.dex` 24.1 KB / 11 个类 + `classes2.dex` 1.0 KB，只放 `R`、`R$string`），dex 保留完整调试信息 | 要连 `logcat` 看 `VcamProbe`、打断点或抓栈时 |
+
+两个包**跑的是同一份代码**，逐项核对过：
+
+- 包名与版本一致：`com.vcam.test` v1.0（versionCode 1）
+- `dexdump` 逐类对比：两边都是同一组 13 个类，字符串表一致（`指纹稳定`、`亮度均值`、`引导结果` 等关键串都在）
+- 权限一致：`CAMERA`、`INTERNET` + 前台服务/伴随设备那一组
+- 同一个签名证书：`CN=VcamBridge`，SHA-256 `2074e8085ede9290ed1a1294c0c0e70f11631a2a729b4b209d85503167cab5e0`
+- 因此两者**可以互相覆盖安装**（同签名 + 同 versionCode），不需要先卸载
+
+实质差别只有两点：`android:debuggable`（debug 包 manifest 里多这一项）和 dex 里是否带调试信息；
+体积差 12 KB 全部来自这两处，不是功能差异。
 
 ```bash
 adb install -r apk/vcam-test-app-release.apk
