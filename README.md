@@ -240,7 +240,6 @@ vcam/
 │   ├── test_frames.py          测试帧源：二维码 + 时钟 + 心跳条
 │   └── animate_demo.py         动态演示源：平移 + 计时
 ├── android/test-app/           配套探针 App（只测量帧、不显示画面）+ apk/ 已构建安装包
-│                               ※ LSPosed 模块是早期废弃路线，已从发布包里剔除
 ├── tools/                      调研期探针：dump 相机 API 与符号表
 ├── backup/                     关键节点快照，出问题可对照
 ├── docs/                       文档：调研、架构、踩坑记录、课件材料、问答整理
