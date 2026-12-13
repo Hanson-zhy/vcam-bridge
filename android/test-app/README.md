@@ -44,6 +44,20 @@ adb install -r apk/vcam-test-app-debug.apk
 两个包用的都是**演示用自签名密钥**（`keystore/vcam.jks`，密码明文写在 `app/build.gradle` 里），
 只为让 APK 能装上，没有任何安全性，不要用于正式发布。
 
+装完想确认手机上当前装的是哪个版本：
+
+```bash
+# 带 DEBUGGABLE 标志的是 debug 包，没有的是 release
+adb shell dumpsys package com.vcam.test | grep -i -E "flags|DEBUGGABLE"
+```
+
+最直接的差别是 `run-as` 只对 debug 包有效——release 包执行会报
+`package not debuggable`：
+
+```bash
+adb shell run-as com.vcam.test ls        # 只有 debug 包能跑通
+```
+
 也可以不用这两个 APK，改用 CI 产物或自己编译：
 
 - CI：workflow **Build APK** 的 `apk` job，产物 artifact 名 `vcam-apk`
