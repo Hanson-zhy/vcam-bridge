@@ -166,6 +166,20 @@ flowchart LR
 **怎么确认真的生效**：在电脑上**当场生成一个随机内容的二维码**（用草料二维码之类的在线工具），
 手机扫出来必须和电脑上**一字不差**。那个字符串真实世界里不存在，所以扫出来只可能来自电脑。
 
+### 6. 定量验证：探针 App（可选）
+
+肉眼看预览不一定可靠（部分机型预览流拿不到替换后的帧）。要数字证据就装探针 App：
+**VcamTest** 不显示画面，只读 `ImageReader` 收到的 YUV 帧，打印帧号、分辨率、亮度均值和 5 点采样指纹。
+
+```bash
+adb install -r android/test-app/prebuilt/vcam-test-app-release.apk
+```
+
+判断标准：**推流前**指纹每帧都在跳；**推流后**指纹几乎不变（固定为你框选区域那 5 个点的灰度）；
+**停止推流**约 5 秒后重新开始跳。
+
+字段含义、三种状态的对比表和排查步骤见 [android/test-app/README.md](android/test-app/README.md)。
+
 ### 停止与卸载
 
 | 目的 | 操作 |
@@ -225,7 +239,7 @@ vcam/
 │   ├── server.py               旧版 HTTP 拉流（保留可回退）
 │   ├── test_frames.py          测试帧源：二维码 + 时钟 + 心跳条
 │   └── animate_demo.py         动态演示源：平移 + 计时
-├── android/                    安卓侧辅助（测试 App 等）
+├── android/test-app/           探针 App（只测量帧、不显示画面）+ prebuilt/ 现成 APK
 │                               ※ LSPosed 模块是早期废弃路线，已从发布包里剔除
 ├── tools/                      调研期探针：dump 相机 API 与符号表
 ├── backup/                     关键节点快照，出问题可对照
