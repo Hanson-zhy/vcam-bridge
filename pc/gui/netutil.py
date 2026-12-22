@@ -301,6 +301,66 @@ def scan_subnet(local_ip, port=PHONE_ADB_PORT, timeout=0.35, workers=64, on_foun
     return results
 
 
+def candidate_scan_ips(extra_ips=()):
+    """给「广播发现失败」后的 TCP 扫描准备候选网段。
+
+    带上填入的地址和所有本机 IPv4（跳过 Tailscale 的 100.64.0.0/10，
+    那里按 /24 扫描没有意义）。去重，保留顺序。
+    """
+    if isinstance(extra_ips, str):
+        extra_ips = [extra_ips]
+    out = []
+    seen = set()
+    for ip in list(extra_ips) + list_local_ips():
+        if not ip or ip.count(".") != 3:
+            continue
+        parts = ip.split(".")
+        if any(not p.isdigit() for p in parts):
+            continue
+        if parts[0] == "100" and 64 <= int(parts[1]) <= 127:
+            continue
+        key = ".".join(parts[:3])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(ip)
+    return out
+
+
+def scan_subnets(bases, port=PHONE_ADB_PORT, timeout=0.35, on_found=None):
+    """依次扫描多个 /24 网段，找到第一个有结果的网段就停。"""
+    results = []
+    seen = set()
+    for ip in bases:
+        if not ip or ip.count(".") != 3:
+            continue
+        key = ip.rsplit(".", 1)[0]
+        if key in seen:
+            continue
+        seen.add(key)
+        got = scan_subnet(ip, port=port, timeout=timeout, on_found=on_found)
+        results.extend(got)
+        if got:
+            break
+    results.sort(key=lambda x: x[1])
+    return results
+
+
+def scan_subnets_async(bases, done_cb, port=PHONE_ADB_PORT, on_found=None):
+    def run():
+        try:
+            res = scan_subnets(bases, port=port, on_found=on_found)
+        except Exception as exc:
+            print("扫描失败:", exc)
+            res = []
+        done_cb(res)
+
+    t = threading.Thread(target=run)
+    t.daemon = True
+    t.start()
+    return t
+
+
 def scan_subnet_async(local_ip, done_cb, port=PHONE_ADB_PORT, on_found=None):
     """异步版本，供界面调用（不阻塞 UI）。"""
 

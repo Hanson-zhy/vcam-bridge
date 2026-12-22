@@ -344,10 +344,11 @@ class PanelWindow(QWidget):
             if found:
                 QTimer.singleShot(0, lambda: self._discovery_done(found))
             else:
-                # 旧版手机模块没有 UDP 应答：退回端口扫描
+                # 旧版手机模块没有 UDP 应答：退回端口扫描（本机所有网段都试）
+                bases = netutil.candidate_scan_ips([base])
                 QTimer.singleShot(0, lambda: self.scan_label.setText(
-                    "广播未应答，正在扫描 %s.0/24 …" % base.rsplit(".", 1)[0]))
-                netutil.scan_subnet_async(base, scan_done)
+                    "广播未应答，正在扫描本机网段 …"))
+                netutil.scan_subnets_async(bases, scan_done)
 
         netutil.discover_vcam_async([base], discovered)
 
@@ -365,6 +366,7 @@ class PanelWindow(QWidget):
         if not results:
             self.scan_label.setText("没找到开 5555 的设备")
             return
+        self.ip_box.setEditText(results[0][0])
         lines = ["找到 %d 台：" % len(results)]
         for ip, ms in results[:6]:
             lines.append("  %s  (%d ms)" % (ip, ms))
