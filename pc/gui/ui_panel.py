@@ -188,7 +188,7 @@ class PanelWindow(QWidget):
         srow2.setSpacing(8)
         self.scan_btn = QPushButton("扫描手机")
         self.scan_btn.setCursor(CURSOR_POINTING)
-        self.scan_btn.setToolTip("扫同一网段里开着 5555 的设备")
+        self.scan_btn.setToolTip("UDP 广播发现 VCam 手机；没应答再扫 5555")
         self.scan_btn.clicked.connect(self._scan_phone)
         srow2.addWidget(self.scan_btn, 1)
         root.addLayout(srow2)
@@ -334,13 +334,31 @@ class PanelWindow(QWidget):
                 self.scan_label.setText("无法确定网段，请手动填手机 IP")
                 return
         self.scan_btn.setEnabled(False)
-        self.scan_label.setText("正在扫描 %s.0/24 …" % base.rsplit(".", 1)[0])
+        self.scan_label.setText("正在发现手机 …")
 
-        def done(results):
+        def scan_done(results):
             # 回调在子线程里，交回主线程更新界面
             QTimer.singleShot(0, lambda: self._scan_done(results))
 
-        netutil.scan_subnet_async(base, done)
+        def discovered(found):
+            if found:
+                QTimer.singleShot(0, lambda: self._discovery_done(found))
+            else:
+                # 旧版手机模块没有 UDP 应答：退回端口扫描
+                QTimer.singleShot(0, lambda: self.scan_label.setText(
+                    "广播未应答，正在扫描 %s.0/24 …" % base.rsplit(".", 1)[0]))
+                netutil.scan_subnet_async(base, scan_done)
+
+        netutil.discover_vcam_async([base], discovered)
+
+    def _discovery_done(self, found):
+        self.scan_btn.setEnabled(True)
+        ip, vport, ms = found[0]
+        self.ip_box.setEditText(ip)
+        lines = ["发现 %d 台：" % len(found)]
+        for hip, hport, hms in found[:6]:
+            lines.append("  %s  (VCam %d, %d ms)" % (hip, hport, hms))
+        self.scan_label.setText("\n".join(lines))
 
     def _scan_done(self, results):
         self.scan_btn.setEnabled(True)

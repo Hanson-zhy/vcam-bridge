@@ -16,8 +16,11 @@
 
 const net = require('node:net');
 const fs = require('node:fs');
+const dgram = require('node:dgram');
 
 const PORT = Number(process.env.VCAM_PORT || 8400);
+const DISCOVERY_PORT = Number(process.env.VCAM_DISCOVERY_PORT || 8401);
+const DISCOVERY_MAGIC = 'VCAM_DISCOVER_V1';
 const OUT = '/data/misc/cameraserver/vcam_frame.i420';
 const TMP = '/data/misc/cameraserver/vcam_frame.i420.tmp';
 const LOG = '/data/adb/vcam_recv.log';
@@ -125,5 +128,33 @@ server.listen(PORT, '0.0.0.0', () => {
   log(`收帧服务已启动，监听 0.0.0.0:${PORT}，写入 ${OUT}`);
 });
 
-process.on('SIGTERM', () => { server.close(); process.exit(0); });
-process.on('SIGINT', () => { server.close(); process.exit(0); });
+/*
+ * UDP 发现应答（给 PC 端控制台用）
+ *
+ * PC 向广播地址的 8401 端口发送 "VCAM_DISCOVER_V1"，这里原样回一个
+ * "VCAM_HERE_V1 <PORT>"，PC 直接拿到手机 IP，不用再扫 254 个地址。
+ * 只认精确的探测串，其他包一律不回（不做出站放大）。
+ * 同样只绑 IPv4，避免经公网 IPv6 暴露。
+ */
+const discovery = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+discovery.on('message', (msg, rinfo) => {
+  if (msg.length !== DISCOVERY_MAGIC.length) return;
+  if (msg.toString('ascii') !== DISCOVERY_MAGIC) return;
+  const reply = Buffer.from('VCAM_HERE_V1 ' + PORT);
+  discovery.send(reply, rinfo.port, rinfo.address, () => {});
+});
+discovery.on('error', (e) => {
+  log('发现服务异常: ' + e.message);
+});
+discovery.bind(DISCOVERY_PORT, '0.0.0.0', () => {
+  log('发现服务已启动，监听 UDP 0.0.0.0:' + DISCOVERY_PORT);
+});
+
+process.on('SIGTERM', () => {
+  try { discovery.close(); } catch (e) {}
+  server.close(); process.exit(0);
+});
+process.on('SIGINT', () => {
+  try { discovery.close(); } catch (e) {}
+  server.close(); process.exit(0);
+});
